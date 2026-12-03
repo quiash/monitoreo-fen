@@ -355,7 +355,7 @@ def update_ana_reports(data, today, *, snapshot=None):
     diary['exportTotals'] = export_totals
     diary.setdefault('snapshots', {})[today] = {'filename':diary['sourceFilename'],'timestamp':daily_raw.get('timestamp'),'originalGzip':diary['originalGzip']}
     data['meta'].update(anaPreviousDate=max((cut for cut in data['meta']['anaCuts'] if cut < today), default=data['meta']['anaDate']),anaDate=today,anaCuts=sorted(set(data['meta']['anaCuts']+[today]),reverse=True))
-    return {'cut':today,'records':len(daily),'matched':matched,'updatedStates':updated,'partial':updated<len(data['ana']),'latestObservation':max(matched_dates),'url':ANA+'avancediario'}
+    return {'cut':today,'records':len(daily),'matched':matched,'updatedStates':updated,'matchedStates':general_matched,'partial':general_matched<len(data['ana']),'latestObservation':max(matched_dates),'url':ANA+'avancediario'}
 
 
 # ArcGIS publishes one row per catalog point. Its *_ACUMULADO_* and

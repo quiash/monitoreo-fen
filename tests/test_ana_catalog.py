@@ -5,6 +5,9 @@ spec=importlib.util.spec_from_file_location('catalog_refresh',Path(__file__).res
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(m.os.environ, {'GITHUB_ACTIONS':'', 'SENAMHI_BRIDGE_TOKEN':''}))
+
     def fixture(self):
         data={'meta':{'anaDate':'2026-11-10','anaPreviousDate':'2026-11-09','anaCuts':['2026-11-10','2026-11-09']},'ana':[]}
         rows=[]
