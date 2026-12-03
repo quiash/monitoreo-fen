@@ -17,3 +17,10 @@ class BridgeTests(unittest.TestCase):
   with patch.dict(os.environ,{'SENAMHI_BRIDGE_TOKEN':''}):self.assertIsNone(m.bridge_request(m.RAIN_PAGE))
  def test_redirect_cannot_forward_credential(self):
   self.assertIsNone(m.NoBridgeRedirect().redirect_request(None,None,302,'Found',{},'https://example.com'))
+
+ def test_ana_routes_use_the_fixed_private_bridge(self):
+  with patch.dict(os.environ, {'SENAMHI_BRIDGE_TOKEN':'test-secret'}):
+   for url, route in ((m.ANA_CATALOG_QUERY, '/v1/ana/catalog'),
+                      (m.ANA+'avancediario', '/v1/ana/reports/daily'),
+                      (m.ANA+'general', '/v1/ana/reports/general')):
+    self.assertEqual(m.bridge_request(url).full_url, m.BRIDGE_ORIGIN+route)

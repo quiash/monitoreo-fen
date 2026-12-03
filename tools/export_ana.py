@@ -11,7 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from refresh_data import (
-    ANA_CATALOG, LIMA, ROOT, atomic_json, code, dumps, fetch, load_base, load_live, norm, number, pack, unpack,
+    ANA_CATALOG, LIMA, ROOT, ana_territory, atomic_json, code, dumps, fetch, load_base, load_live, norm, number, pack, unpack,
 )
 from urllib.parse import urlencode
 
@@ -55,17 +55,7 @@ def catalog_rows(raw, inventory, today):
         if identity not in inventory or identity in observed:
             raise ValueError(f'Intervención fuera del inventario o duplicada: {identity}')
         observed.add(identity)
-        territory = tuple(row[key] for key in ('nombdep', 'nombprov', 'nombdistri'))
-        if not all(norm(part) for part in territory):
-            raise ValueError(f'Ubicación incompleta para {identity}')
-        if identity[1] == '18068':
-            if identity[0] != '3382' or norm(row['SECTOR']) != 'VILCAS':
-                raise ValueError('La intervención esperada de Vilcas no coincide.')
-            location = tuple(map(norm, territory))
-            corrected = ('La Libertad', 'Sánchez Carrión', 'Sanagorán')
-            if location not in (('CAJAMARCA', 'CAJABAMBA', 'CAJABAMBA'), tuple(map(norm, corrected))):
-                raise ValueError('Vilcas tiene una ubicación territorial distinta. Revisar la ficha.')
-            row.update(zip(('nombdep', 'nombprov', 'nombdistri'), corrected))
+        row.update(ana_territory(row))
 
         dep = norm(row['nombdep'])
         dep = territories.get(dep, dep)
@@ -475,7 +465,7 @@ def main():
             if fresh and ana.get('catalog', {}).get('state') == 'ok':
                 raw = unpack(patch['anaCatalog']['originalGzip'])
             if raw is None and not reports:
-                raw = read_catalog()
+                return
             generate(raw, reports)
         except (ValueError, TypeError, KeyError, OSError) as exc:
             if not MANIFEST.is_file():

@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LIMA = ZoneInfo('America/Lima')
 ANA = 'https://snirh.ana.gob.pe/apiIntervencion/api/Reporte/datos/'
 ANA_CATALOG = 'https://snirhgeo.ana.gob.pe/server/rest/services/PC_Priorizados_2026/Puntos_Criticos_Final_Priorizados_2026_Automatizado/FeatureServer/0/query'
+ANA_BACKUP = 'https://raw.githubusercontent.com/quiash/monitoreo-fen/ana-source-cache/ana-sources.json'
+ANA_CATALOG_QUERY = ANA_CATALOG + '?' + urlencode({'where':'1=1', 'outFields':'*', 'returnGeometry':'false', 'f':'json'})
 COEN = 'https://coen.indeci.gob.pe/api/v2/mer/emergencies/geojson-last-emergencies?daysAgo=30'
 RAIN_PAGE = 'https://www.senamhi.gob.pe/mapas/mapa-monitoreo-meteo/monitoreo-precipitacion.php'
 WFS = 'https://idesep.senamhi.gob.pe/geoserver/monitoreo_meteorologico/ows'
@@ -48,6 +50,9 @@ def bridge_request(url, form=None):
     if not token:return None
     parsed=urlparse(url);path=None
     if url==RAIN_PAGE:path='/v1/rain/page'
+    elif url==ANA_CATALOG_QUERY:path='/v1/ana/catalog'
+    elif url==ANA+'avancediario':path='/v1/ana/reports/daily'
+    elif url==ANA+'general':path='/v1/ana/reports/general'
     elif url==HYDRO:path='/v1/hydro/daily'
     elif url=='https://www.senamhi.gob.pe/mapas/mapa-monitoreohidro/js/mnt-grafica-new.js':path='/v1/hydro/preflight'
     elif parsed.scheme=='https' and parsed.hostname=='idesep.senamhi.gob.pe':
@@ -63,8 +68,8 @@ def bridge_request(url, form=None):
         return None
     return Request(BRIDGE_ORIGIN+path,data=urlencode(form).encode() if form is not None else None,headers={'OAI-Sites-Authorization':'Bearer '+token,'User-Agent':'MonitoreoFEN/1.0','Accept':'*/*'})
 
-def fetch(url, form=None, timeout=45, retries=3):
-    proxied=bridge_request(url,form)
+def fetch(url, form=None, timeout=45, retries=3, *, direct=False):
+    proxied=None if direct else bridge_request(url,form)
     req=proxied or Request(url,data=urlencode(form).encode() if form is not None else None,headers={'User-Agent':'MonitoreoFEN/1.0 (+https://github.com/quiash/monitoreo-fen)','Accept':'*/*'})
     # Refuse redirects before a private credential can be forwarded to another host.
     open_request=build_opener(NoBridgeRedirect()).open if proxied else urlopen
@@ -79,6 +84,19 @@ def fetch(url, form=None, timeout=45, retries=3):
             time.sleep(2 ** attempt)
 
 def get_json(url): return json.loads(fetch(url))
+
+
+def fetch_ana_report(dataset):
+    url = ANA + dataset
+    if bridge_request(url) is not None:
+        try:
+            raw = json.loads(fetch(url, retries=1))
+            report_rows(raw)
+            return raw
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            print(f'ANA {dataset}: conector sin respuesta válida ({exc}); consulta directa.', flush=True)
+        return json.loads(fetch(url, timeout=65, retries=2, direct=True))
+    return get_json(url)
 def report_rows(raw):
     if raw.get('success') is not True: raise ValueError('ANA no confirmó éxito')
     table = raw['data'][0]
@@ -252,9 +270,11 @@ def update_coen_api(data, today):
     return {'cut': today, 'records': len(raw['features']), 'changed': changed, 'latestObservation': max(row['properties'].get('Fecha de ocurrencia', '') for row in raw['features'])[:10], 'url': COEN}
 
 
-def update_ana_reports(data, today):
-    daily_raw = get_json(ANA+'avancediario'); daily = report_rows(daily_raw)
-    general_raw = get_json(ANA+'general'); general = report_rows(general_raw)
+def update_ana_reports(data, today, *, snapshot=None):
+    daily_raw = snapshot['daily'] if snapshot else fetch_ana_report('avancediario')
+    daily = report_rows(daily_raw)
+    general_raw = snapshot['general'] if snapshot else fetch_ana_report('general')
+    general = report_rows(general_raw)
     grouped = {}; current = {}
     for index, row in enumerate(daily):
         if not row.get('CODIGO_INTERVENCION') or not row.get('FECHA_INTERVENCION'): raise ValueError('Diario ANA sin campos requeridos')
@@ -397,10 +417,35 @@ def fetch_ana_catalog():
             'requestAttempts':ANA_CATALOG_ATTEMPTS}
 
 
+ANA_TERRITORY_FIELDS = ('nombdep', 'nombprov', 'nombdistri')
+
+
+def ana_territory(row):
+    territory = tuple(row.get(key) for key in ANA_TERRITORY_FIELDS)
+    if not all(norm(part) for part in territory):
+        raise ValueError(f"Ubicación ANA incompleta: {row.get('IDE_INTERVENCION')}")
+    if str(row.get('IDPC')) == '18068':
+        corrected = ('La Libertad', 'Sánchez Carrión', 'Sanagorán')
+        if (str(row.get('IDE_INTERVENCION')), norm(row.get('SECTOR'))) != ('3382', 'VILCAS'):
+            raise ValueError('La intervención esperada de Vilcas no coincide.')
+        if tuple(map(norm, territory)) not in (('CAJAMARCA', 'CAJABAMBA', 'CAJABAMBA'), tuple(map(norm, corrected))):
+            raise ValueError('Vilcas tiene una ubicación territorial distinta. Revisar la ficha.')
+        territory = corrected
+    return dict(zip(ANA_TERRITORY_FIELDS, territory))
+
+
 def update_ana_catalog(data, today):
-    params = {'where':'1=1', 'outFields':'*', 'returnGeometry':'false', 'f':'json'}
-    url = ANA_CATALOG + '?' + urlencode(params)
-    raw = fetch_ana_catalog()
+    if bridge_request(ANA_CATALOG_QUERY) is not None:
+        try:
+            raw = json.loads(fetch(ANA_CATALOG_QUERY, retries=1))
+            return apply_ana_catalog(data, today, raw, transport='bridge')
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            print(f'ANA catálogo: conector sin respuesta válida ({exc}); consulta directa.', flush=True)
+    return apply_ana_catalog(data, today, fetch_ana_catalog(), transport='direct')
+
+
+def apply_ana_catalog(data, today, raw, *, transport):
+    url = ANA_CATALOG_QUERY
     if raw.get('error') or raw.get('exceededTransferLimit'):
         raise ValueError('Catálogo ANA con error o respuesta truncada')
     rows = [f.get('attributes', {}) for f in raw.get('features', [])]
@@ -418,23 +463,24 @@ def update_ana_catalog(data, today):
         old = point['current']; row = index.get(str(point['id']))
         if not row or str(row.get('IDPC')) != str(old.get('IDPC')) or code(row.get('CODIGO')) != code(old.get('CODIGO')):
             raise ValueError('Identidad de ficha ANA distinta: '+str(point['id']))
-        for field in ['nombdep', 'nombprov', 'nombdistri', 'DECRETO']:
-            if norm(row.get(field)) != norm(old.get(field)):
-                raise ValueError('Territorio o norma ANA distinta: '+str(point['id']))
+        if norm(row.get('DECRETO')) != norm(old.get('DECRETO')):
+            raise ValueError('Norma ANA distinta: '+str(point['id']))
+        territory = ana_territory(row)
         observed = row.get('FEC_AVANCE')
         if observed:
             day = dt.datetime.strptime(observed, '%d/%m/%Y').date().isoformat()
             if day > today: raise ValueError('Fecha futura en catálogo ANA')
             observation_dates.append(day)
-        matches.append((point, row))
+        matches.append((point, row, territory))
     if not observation_dates: raise ValueError('Catálogo ANA sin fechas de avance')
-    for point, row in matches:
+    for point, row, territory in matches:
         old = copy.deepcopy(point['current'])
         point.setdefault('history', {}).setdefault(data['meta']['anaDate'], old)
         point['history'].setdefault(data['meta']['anaPreviousDate'], copy.deepcopy(point.get('previous', old)))
         after = copy.deepcopy(old)
         # Null means unpublished, not zero. Explicit zero remains valid.
         after.update({k:row[k] for k in ANA_CATALOG_FIELDS if k in row and row[k] is not None})
+        after.update(territory)
         prior = max((cut for cut in point['history'] if cut < today), default=data['meta']['anaDate'])
         point['previous'] = point['history'][prior]
         point.update(current=after, currentSource='ana_feature_server', currentSourceDate=today)
@@ -444,22 +490,56 @@ def update_ana_catalog(data, today):
         'encoding':'gzip-base64', 'originalGzip':pack(raw)}
     data['meta'].update(anaPreviousDate=max((c for c in data['meta']['anaCuts'] if c < today), default=data['meta']['anaDate']),
         anaDate=today, anaCuts=sorted(set(data['meta']['anaCuts']+[today]), reverse=True))
-    return {'records':len(rows), 'updatedStates':len(matches), 'latestObservation':max(observation_dates), 'url':url,
+    return {'records':len(rows), 'updatedStates':len(matches), 'latestObservation':max(observation_dates), 'url':url, 'transport':transport,
         **{k:raw[k] for k in ['downloadMode','batchCount','batchSize','requestTimeoutSeconds','requestAttempts'] if k in raw}}
+
+
+class AnaSourceError(ValueError):
+    def __init__(self, source_errors):
+        super().__init__('ANA: '+dumps(source_errors))
+        self.source_errors = source_errors
+
+
+def read_ana_backup(today):
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        return None
+    try:
+        envelope = json.loads(fetch(ANA_BACKUP, timeout=12, retries=1))
+        if envelope['schema'] != 'fen-ana-sources/v1' or envelope['date'] != today:
+            return None
+        return unpack(envelope['data'])
+    except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
+        print(f'ANA: copia oficial de respaldo no disponible ({exc}).', flush=True)
+        return None
 
 
 def update_ana(data, today):
     results = {}; errors = {}
+    snapshot = read_ana_backup(today)
+    backups = {
+        'reports': lambda candidate: update_ana_reports(candidate, today, snapshot=snapshot),
+        'catalog': lambda candidate: apply_ana_catalog(candidate, today, snapshot['catalog'], transport='backup'),
+    }
     # Each source commits only its validated candidate; the other source still
     # runs on failure. Last valid catalog attributes survive report-only runs.
     for name, fn in [('reports', update_ana_reports), ('catalog', update_ana_catalog)]:
+        if snapshot:
+            candidate = copy.deepcopy(data)
+            try:
+                result = backups[name](candidate)
+                data.clear(); data.update(candidate)
+                results[name] = {**result, 'transport':'backup'}
+                continue
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+                print(f'ANA {name}: copia de respaldo no válida ({exc}); consulta en línea.', flush=True)
         candidate = copy.deepcopy(data)
         try:
             result = fn(candidate, today)
             data.clear(); data.update(candidate); results[name] = result
         except Exception as exc:
             errors[name] = str(exc)
-    if not results: raise ValueError('ANA: '+dumps(errors))
+    if not results:
+        raise AnaSourceError(errors)
     reports = results.get('reports', {}); catalog = results.get('catalog', {})
     dates = [r['latestObservation'] for r in results.values() if r.get('latestObservation')]
     return {**reports, 'cut':data['meta']['anaDate'], 'records':reports.get('records', catalog.get('records', 0)),
@@ -636,6 +716,10 @@ def refresh(root=ROOT, only=None):
             data=candidate;print(name,'OK',dumps(result),flush=True)
         except Exception as exc:
             status['sources'][name]={**previous,'executor':executor,'state':'error','lastAttempt':now,'error':str(exc)}
+            if isinstance(exc, AnaSourceError):
+                status['sources'][name]['sourceErrors'] = exc.source_errors
+                for source, error in exc.source_errors.items():
+                    status['sources'][name][source] = {**previous.get(source, {}), 'state':'error', 'error':error}
             print(name,'ERROR',str(exc),flush=True)
         persist_data(base,data,status,root)
     summary=['## Actualización FEN', '', '| Fuente | Estado | Corte |', '|---|---|---|']

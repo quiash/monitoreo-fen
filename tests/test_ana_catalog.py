@@ -111,4 +111,25 @@ class CatalogTests(unittest.TestCase):
         with patch.object(m,'update_ana_reports',side_effect=reports),patch.object(m,'update_ana_catalog',side_effect=ValueError('catalog offline')):r=m.update_ana(data,'2026-11-12')
         self.assertEqual(data['anaDiary'],{'kept':True});self.assertEqual(r['catalog']['state'],'error');self.assertTrue(r['partial'])
 
+
+    def test_matches_identity_when_official_territory_changes(self):
+        data, raw = self.fixture()
+        raw['features'][0]['attributes']['nombdistri'] = 'Lurigancho'
+        with patch.object(m, 'fetch_ana_catalog', return_value=raw):
+            result = m.update_ana_catalog(data, '2026-11-12')
+        self.assertEqual(result['updatedStates'], 536)
+        self.assertEqual(data['ana'][0]['current']['nombdistri'], 'Lurigancho')
+        self.assertEqual(data['ana'][0]['previous']['nombdistri'], 'Lima')
+
+    def test_backup_uses_only_current_date_and_validated_catalog(self):
+        data, raw = self.fixture()
+        envelope = {'schema':'fen-ana-sources/v1', 'date':'2026-11-12', 'data':m.pack({'catalog':raw})}
+        with patch.dict(m.os.environ, {'GITHUB_ACTIONS':'true'}), patch.object(m, 'fetch', return_value=m.dumps(envelope)):
+            self.assertIsNone(m.read_ana_backup('2026-11-13'))
+            with patch.object(m, 'update_ana_reports', side_effect=ValueError('daily offline')):
+                result = m.update_ana(data, '2026-11-12')
+        self.assertEqual(result['catalog']['transport'], 'backup')
+        self.assertEqual(result['catalog']['records'], 536)
+        self.assertEqual(result['reports']['state'], 'error')
+
 if __name__=='__main__':unittest.main()

@@ -6,6 +6,10 @@
 
 El estado de las fuentes se guarda en `data/status.json`. Si una consulta falla, se conserva la última información válida. Los 94 puntos adicionales y las barreras mantienen su catálogo disponible.
 
+ANA valida la identidad de las 536 intervenciones antes de actualizar el catálogo. Los cambios de ubicación siguen la ficha oficial. Vilcas (IDPC 18068) se registra en Sanagorán, Sánchez Carrión, La Libertad.
+
+Si los servidores de la ANA no responden desde GitHub Actions, se puede usar una captura validada del mismo día en la rama `ana-source-cache`. Ejecutar `python tools/capture_ana.py /tmp/ana-sources.json` desde un entorno con acceso directo a la ANA y publicar el archivo como `ana-sources.json` en esa rama. La siguiente ejecución aplica las mismas validaciones y registra `transport: backup` en el estado de cada consulta. La fecha de consulta y la fecha del último avance se conservan por separado.
+
 Lluvia y ríos utilizan el [conector SENAMHI](SENAMHI_BRIDGE.md). La referencia histórica se describe en [Datos de lluvia](PISCOP.md).
 
 ## Publicación
