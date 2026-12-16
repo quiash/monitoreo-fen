@@ -35,11 +35,29 @@ function applySitePatch(target,patch){
  for(const [key,value] of Object.entries(patch)){if(['__proto__','constructor','prototype'].includes(key))continue;result[key]=applySitePatch(result[key],value);}
  return result;
 }
+function applyBarrierSnapshot(data){
+ const snapshot=JSON.parse(document.getElementById('barrierSnapshot')?.textContent||'null');
+ if(!snapshot||snapshot.cut<data.meta.barrierDate)return;
+ const key=a=>{
+  const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+  return normalize(a.QUEBRADA).replace(/^la ronda$/,'ronda')+'|'+normalize(a.nombdist);
+ };
+ const bySite=new Map(snapshot.records.map(row=>[key(row),row]));
+ const updates=data.barriers.map(row=>bySite.get(key(row.attributes)));
+ if(updates.some(row=>!row)||new Set(updates).size!==bySite.size)return;
+ data.meta.barrierDate=snapshot.cut;
+ data.meta.barrierSnapshot=true;
+ data.barriers.forEach((row,i)=>{
+  const {QUEBRADA,nombdist,...progress}=updates[i];
+  Object.assign(row.attributes,progress);
+ });
+}
 function applySiteUpdates(data){
  const originalCut=data.meta.anaDate;
  const history=new Map(data.ana.map(r=>[r.id,{...r.history,[data.meta.anaDate]:r.current,[data.meta.anaPreviousDate]:r.previous}]));
  try{const live=JSON.parse(document.getElementById('liveData')?.textContent||'null');if(live){if(live.schema!=='fen-live/v1'||live.encoding!=='gzip-base64')throw Error('Formato de actualización no reconocido.');const patch=JSON.parse(pako.ungzip(Uint8Array.from(atob(live.data),c=>c.charCodeAt(0)),{to:'string'}));data=applySitePatch(data,patch);}}catch(error){window.__siteUpdateWarning='Actualización no disponible: '+error.message;}
  for(const point of data.ana){point.currentSourceDate||=Object.prototype.hasOwnProperty.call(point.history||{},data.meta.anaDate)?data.meta.anaDate:originalCut;point.history={...history.get(point.id),...point.history};}
+ applyBarrierSnapshot(data);
  return data;
 }
 function hydroUpdateSummary(data,status,format){
@@ -67,6 +85,7 @@ function renderSourceStatus(data){
  for(const [key,name] of Object.entries(names)){
   const value=status?.sources?.[key]||{},p=document.createElement('p');
   let state=value.state==='error'?'Último intento fallido; versión anterior conservada':(value.state==='partial'||key==='ana'&&Number.isFinite(value.updatedStates)&&value.updatedStates<data.ana.length)?'Actualización parcial; se conservan registros sin respuesta':value.state==='manual'?'Catálogo de referencia':value.state==='ok'?'Consulta automática completada':'Pendiente de consulta automática';
+  if(key==='barriers'&&data.meta.barrierSnapshot){p.textContent=name+' · '+format(data.meta.barrierDate)+' · Catálogo oficial ANA incorporado al visor.';host.appendChild(p);continue;}
   if(key==='hydro'&&['ok','partial'].includes(value.state))state=hydroUpdateSummary(data,value,format);
   p.textContent=name+' · '+(key==='hydro'?'Corte ':'')+format(value.cut||fallback[key])+' · '+state+'.';if(key==='hydro'&&value.lastAttempt)p.textContent+=' Última consulta: '+new Date(value.lastAttempt).toLocaleString('es-PE',{timeZone:'America/Lima',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})+'.';if(key==='coen'&&value.portalState==='ok')p.textContent+=' Portal documental consultado al '+format(value.portalCut)+'.'+(value.apiState==='error'?' API cartográfica sin respuesta.':'');host.appendChild(p);
  }
