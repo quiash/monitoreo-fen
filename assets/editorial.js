@@ -34,7 +34,7 @@ function syncEditorial(){
  $('previousDay').disabled=dates.indexOf(day)<=0;$('nextDay').disabled=dates.indexOf(day)>=dates.length-1;
  document.querySelectorAll('.map-legend [data-symbol]').forEach(icon=>{const kind=icon.dataset.symbol,id={coen:'layerEvents',fire:'layerEvents',imminent:'layerEvents',ana:'layerAna',additional:'layer_additional',barrier:'layerBarriers',hydro:'layer_hydro'}[kind];if(id)icon.parentElement.hidden=!$(id).checked;});
  const counts=new Map();for(const r of DATA.events)if(eventBase(r))counts.set(r.date,(counts.get(r.date)||0)+1);
- const describe=day=>day>DATA.meta.coenDate?fullDate(day)+' · sin actualización COEN':fullDate(day)+' · '+(counts.get(day)||0).toLocaleString('es-PE')+' reportes COEN';
+ const describe=day=>(!DATA.meta.coenDate||day>DATA.meta.coenDate||day<DATA.meta.geoSinpadStart)?fullDate(day)+' · sin actualización GeoSINPAD':fullDate(day)+' · '+(counts.get(day)||0).toLocaleString('es-PE')+' registros GeoSINPAD';
  $('chartReadout').textContent=describe(day);
  $('histogram').querySelectorAll('[data-day]').forEach(button=>{button.onmouseenter=()=>{$('chartReadout').textContent=describe(button.dataset.day);};button.onmouseleave=()=>{$('chartReadout').textContent=describe($('dateEnd').value);};button.onfocus=button.onmouseenter;button.onblur=button.onmouseleave;});
 }

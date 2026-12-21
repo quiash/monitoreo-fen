@@ -33,3 +33,7 @@ Abrir `http://localhost:8000`.
 OpenStreetMap, Esri World Imagery y Sentinel-2 cloudless 2024 de EOX. Los fondos satelitales son de referencia; no representan necesariamente la fecha seleccionada.
 
 Mantener las atribuciones y respetar las condiciones de [Esri](https://www.esri.com/en-us/legal/terms/web-site-service) y [EOX](https://eox.at/2025/03/sentinel-2-cloudless-2024/). EOX se ofrece bajo CC BY-NC-SA 4.0.
+
+## Emergencias: GeoSINPAD
+
+Desde el 21/12/2026, el visor usa exclusivamente la capa oficial `Emergencias/EMERGENCIAS_SINPAD/MapServer/0/query` de INDECI para los puntos de emergencia (desde 01/10/2026). Se consulta el inventario de OBJECTID y se validan los bloques de 500 antes de reemplazar el conjunto. El último día de ocurrencia publicado es distinto de la fecha de consulta. Se cuentan registros geográficos, no necesariamente códigos SINPAD únicos. No se fusionan con los reportes COEN históricos, que permanecen en `events` y `coenSnapshots` de la base original. La serie nueva se guarda en `geoSinpadEvents`; el visor y CSV usan esta serie. Los PDF INDECI son complementarios. Si no hay respuesta, se conserva el último conjunto GeoSINPAD válido, o se indica primera consulta pendiente. Respaldo: `python tools/capture_coen.py /tmp/coen-sources.json`, rama `coen-source-cache`, clave `geosinpad`.

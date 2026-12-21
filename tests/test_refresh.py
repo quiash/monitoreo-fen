@@ -73,7 +73,7 @@ class RefreshTests(unittest.TestCase):
             return {'cut':today,'records':1}
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);(root/'data').mkdir()
-            with patch.object(m,'load_base',return_value=base),patch.object(m,'load_live',return_value={}),patch.object(m,'update_coen',side_effect=coen),patch.object(m,'update_ana',side_effect=KeyboardInterrupt):
+            with patch.object(m,'load_base',return_value=base),patch.object(m,'load_live',return_value={}),patch.object(m,'update_geosinpad',side_effect=coen),patch.object(m,'update_ana',side_effect=KeyboardInterrupt):
                 with self.assertRaises(KeyboardInterrupt):m.refresh(root,only=['coen','ana'])
             status=json.loads((root/'data/status.json').read_text())
             live=m.unpack(json.loads((root/'data/live.json').read_text())['data'])

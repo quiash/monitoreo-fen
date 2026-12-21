@@ -16,6 +16,10 @@ ANA_BACKUP = 'https://raw.githubusercontent.com/quiash/monitoreo-fen/ana-source-
 ANA_CATALOG_QUERY = ANA_CATALOG + '?' + urlencode({'where':'1=1', 'outFields':'*', 'returnGeometry':'false', 'f':'json'})
 COEN = 'https://coen.indeci.gob.pe/api/v2/mer/emergencies/geojson-last-emergencies?daysAgo=30'
 COEN_BACKUP = 'https://raw.githubusercontent.com/quiash/monitoreo-fen/coen-source-cache/coen-sources.json'
+GEOSINPAD = 'https://geosinpad.indeci.gob.pe/indeci/rest/services/Emergencias/EMERGENCIAS_SINPAD/MapServer/0/query'
+GEOSINPAD_START = '2026-10-01'
+GEOSINPAD_FIELDS = ('OBJECTID','IDE_SINPAD','FECHA','COD_UBIGEO','DEPARTAMENTO','PROVINCIA','DISTRITO','FENOMENO','DES_GRUPAL_FENOMENO','SAFECTA','SDAMNI','SFALLE','SLESI','SDESA','SAFECTAVIVI','SINHABIVIVI','SDESTRUVIVI','SCCEE_AFECTA','SAFECTA_SALUD','SCARRE_AFECTA','SAREACULTI_AFECTA','SAREACULTI_PERDIDO')
+
 RAIN_PAGE = 'https://www.senamhi.gob.pe/mapas/mapa-monitoreo-meteo/monitoreo-precipitacion.php'
 WFS = 'https://idesep.senamhi.gob.pe/geoserver/monitoreo_meteorologico/ows'
 WCS = 'https://idesep.senamhi.gob.pe/geoserver/monitoreo_meteorologico/wcs'
@@ -242,6 +246,105 @@ def update_indeci_reports(data, today):
     data['coenDocuments']={'sourceUrl':INDECI_REPORTS,'queriedAt':today,'latestPublication':max(r['publishedDate'] for r in found.values()),'pagesChecked':pages,'reports':reports,'coverage':'Últimas tres páginas por consulta; archivo acumulativo de documentos, sin equivalencia con emergencias únicas.'}
     return {'portalCut':today,'portalLatestPublication':data['coenDocuments']['latestPublication'],'portalReports':len(reports),'portalPdfDownloaded':sum(bool(r.get('pdfSha256')) for r in reports),'portalUrl':INDECI_REPORTS,'portalTransport':'+'.join(sorted(transports)),
             'portalPageErrors':page_errors}
+
+
+
+def fetch_geosinpad(today, *, direct=False):
+    """Get an exact inventory and paged point features; fail closed on missing rows."""
+    end=(dt.date.fromisoformat(today)+dt.timedelta(days=1)).isoformat()
+    where=f"FECHA >= DATE '{GEOSINPAD_START}' AND FECHA < DATE '{end}'"
+    def request(params):
+        raw=json.loads(fetch(GEOSINPAD+'?'+urlencode({'f':'json',**params}),timeout=25,retries=1,direct=direct))
+        if raw.get('error') or raw.get('exceededTransferLimit'): raise ValueError('GeoSINPAD: consulta incompleta o error')
+        return raw
+    ids=request({'where':where,'returnIdsOnly':'true'}).get('objectIds')
+    if not isinstance(ids,list) or not ids or len(set(ids))!=len(ids): raise ValueError('GeoSINPAD: inventario vacío o no válido')
+    if len(ids)>100000: raise ValueError('GeoSINPAD: inventario supera límite de validación')
+    rows=[]
+    for pos in range(0,len(ids),500):
+        batch=ids[pos:pos+500]
+        page=request({'objectIds':','.join(map(str,batch)),'outFields':','.join(GEOSINPAD_FIELDS),'returnGeometry':'true','outSR':4326})
+        features=page.get('features',[])
+        if len(features)!=len(batch) or {x['attributes']['OBJECTID'] for x in features}!=set(batch):
+            raise ValueError('GeoSINPAD: IDs incompletos o duplicados en bloque')
+        rows.extend(features)
+    raw={'start':GEOSINPAD_START,'date':today,'features':rows,'objectIds':ids}
+    normalize_geosinpad(raw,today)
+    return raw
+
+
+def normalize_geosinpad(raw, today):
+    """Keep one record per official point OBJECTID; no synthetic dates, IDs or locations."""
+    if raw.get('start')!=GEOSINPAD_START or raw.get('date')!=today: raise ValueError('GeoSINPAD: periodo de captura incorrecto')
+    rows=raw.get('features'); ids=raw.get('objectIds')
+    if not isinstance(rows,list) or not rows or not isinstance(ids,list) or len(rows)!=len(ids) or len(set(ids))!=len(ids):
+        raise ValueError('GeoSINPAD: captura vacía o incompleta')
+    expected=set(ids); observed=set(); records=[]
+    metrics={'SAFECTA':'personas_afectadas','SDAMNI':'personas_damnificadas','SFALLE':'personas_fallecidas','SLESI':'personas_lesionadas','SDESA':'personas_desaparecidas','SAFECTAVIVI':'viviendas_afectadas','SINHABIVIVI':'viviendas_inhabitables','SDESTRUVIVI':'viviendas_destruidas','SCCEE_AFECTA':'centros_educativos_afectados','SAFECTA_SALUD':'establecimientos_salud_afectados','SCARRE_AFECTA':'carretera_afectada','SAREACULTI_AFECTA':'area_cultivo_afectada','SAREACULTI_PERDIDO':'area_cultivo_perdida'}
+    for feature in rows:
+        attrs=feature['attributes']; oid=attrs['OBJECTID']; code=attrs.get('IDE_SINPAD')
+        if oid in observed or oid not in expected or code is None: raise ValueError('GeoSINPAD: identidad inválida')
+        observed.add(oid)
+        ms=attrs.get('FECHA')
+        if not isinstance(ms,(int,float)) or not math.isfinite(ms): raise ValueError('GeoSINPAD: fecha sin valor')
+        # ArcGIS Date values are UTC milliseconds; retain the published calendar date,
+        # without inventing a time of occurrence or shifting nominal midnight.
+        day=dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).date().isoformat()
+        if day<GEOSINPAD_START or day>today: raise ValueError('GeoSINPAD: fecha fuera del periodo')
+        g=feature.get('geometry') or {}; x,y=g.get('x'),g.get('y')
+        coords=[y,x] if all(isinstance(v,(int,float)) and math.isfinite(v) for v in (x,y)) and -90<=y<=90 and -180<=x<=180 and (x or y) else None
+        values=[]
+        for field,label in metrics.items():
+            val=number(attrs.get(field))
+            if val is not None and val>=0:
+                values.append({'indicador':label,'valor_propuesto':val,'unidad':''})
+        sinpad=str(int(code)) if isinstance(code,(int,float)) and float(code).is_integer() else str(code)
+        url=GEOSINPAD+'?'+urlencode({'objectIds':str(oid),'outFields':'*','returnGeometry':'true','f':'pjson'})
+        records.append({'id':'sinpad-'+str(oid),'source':'geosinpad','sinpad':sinpad,'report':'','type':'reporte_emergencia',
+          'state':'registro_geosinpad','department':str(attrs.get('DEPARTAMENTO') or ''),'province':str(attrs.get('PROVINCIA') or ''),
+          'district':str(attrs.get('DISTRITO') or ''),'ubigeo':str(attrs.get('COD_UBIGEO') or ''),'hazard':str(attrs.get('FENOMENO') or 'Sin peligro consignado'),
+          'hazardGroup':str(attrs.get('DES_GRUPAL_FENOMENO') or ''),'date':day,'dateSource':'GeoSINPAD','occurred':day,'originalDate':day,
+          'coords':coords,'url':url,'metrics':values,'exposure':[],'duplicateCandidate':False,'note':'Registro geográfico oficial SINPAD; no equivale a un reporte documental COEN.'})
+    if observed!=set(ids): raise ValueError('GeoSINPAD: inventario no conciliado')
+    return sorted(records,key=lambda r:(r['date'],r['id']))
+
+
+def update_geosinpad_api(data,today):
+    transport='direct'
+    try:
+        raw=fetch_geosinpad(today)
+        records=normalize_geosinpad(raw,today)
+    except Exception as exc:
+        raw=read_coen_backup(today).get('geosinpad')
+        if raw is None: raise ValueError(f'GeoSINPAD: {exc}; sin respaldo válido del día') from exc
+        records=normalize_geosinpad(raw,today); transport='backup'
+    cut=max(r['date'] for r in records)
+    if cut < data['meta'].get('geoSinpadDate',''): raise ValueError('GeoSINPAD: corte anterior al último válido')
+    data['geoSinpadEvents']=records
+    data['geoSinpadSnapshot']={'queriedAt':today,'sourceUrl':GEOSINPAD,'originalGzip':pack(raw)}
+    data['meta'].update(geoSinpadDate=cut,geoSinpadStart=GEOSINPAD_START,geoSinpadQueryDate=today)
+    return {'source':'geosinpad','cut':cut,'latestObservation':cut,'queryDate':today,'url':GEOSINPAD,'records':len(records),
+            'uniqueSinpad':len({r['sinpad'] for r in records}),'missingCoordinates':sum(not r['coords'] for r in records),'apiTransport':transport}
+
+
+def update_geosinpad(data,today):
+    # The historical COEN events stay untouched; the portal is documentary only.
+    errors={}; api=None; portal=None
+    candidate=copy.deepcopy(data)
+    try:
+        api=update_geosinpad_api(candidate,today)
+        data.clear();data.update(candidate)
+    except Exception as exc: errors['api']=str(exc)
+    candidate=copy.deepcopy(data)
+    try:
+        portal=update_indeci_reports(candidate,today)
+        data.clear();data.update(candidate)
+    except Exception as exc: errors['portal']=str(exc)
+    if api is None and portal is None: raise ValueError('GeoSINPAD: '+dumps(errors))
+    result=api or {'source':'geosinpad','cut':data['meta'].get('geoSinpadDate'),'records':len(data.get('geoSinpadEvents',[])),'url':GEOSINPAD}
+    portal_partial=bool(portal and portal.get('portalPageErrors'))
+    return {**result,**(portal or {}),'partial':bool(errors) or portal_partial,'apiState':'ok' if api else 'error',
+            'portalState':('partial' if portal_partial else 'ok') if portal else 'error','sourceErrors':errors}
 
 
 def update_coen(data, today):
@@ -733,7 +836,7 @@ def atomic_json(path, obj):
 def persist_data(base, data, status, root):
     for name,cut in [('barriers',data['meta']['barrierDate']),('additional','2026-11-05')]:
         status['sources'].setdefault(name,{'state':'manual','cut':cut,'note':'Catálogo conservado; sin consulta automática de avance habilitada.'})
-    cuts=[data['meta']['coenDate'],data['meta']['anaDate'],data['meta']['rainLatestEndDate'],data['hydroHistory']['sourceDate']]
+    cuts=[data['meta'].get('geoSinpadDate') or data['meta']['coenDate'],data['meta']['anaDate'],data['meta']['rainLatestEndDate'],data['hydroHistory']['sourceDate']]
     data['meta']['mapEndDate']=max(cuts);data['meta']['updatedAt']=max(cuts)
     data['meta']['note']='Actualización automática por fuente. Se conserva la última versión válida ante errores.'
     status['checkedAt']=dt.datetime.now(LIMA).isoformat(timespec='seconds')
@@ -745,10 +848,12 @@ def refresh(root=ROOT, only=None):
     today=dt.datetime.now(LIMA).date().isoformat();now=dt.datetime.now(LIMA).isoformat(timespec='seconds')
     status_path=root/'data/status.json'
     status=json.loads(status_path.read_text()) if status_path.exists() else {'schema':'fen-status/v1','sources':{}}
-    jobs={'coen':update_coen,'ana':update_ana,'rain':update_rain,'hydro':update_hydro}
+    jobs={'coen':update_geosinpad,'ana':update_ana,'rain':update_rain,'hydro':update_hydro}
     for name,fn in jobs.items():
         if only and name not in only:continue
         previous=status['sources'].get(name,{})
+        if name=='coen' and previous.get('source')!='geosinpad':
+            previous={'source':'geosinpad','cut':data['meta'].get('geoSinpadDate'),'records':len(data.get('geoSinpadEvents',[])),'url':GEOSINPAD}
         executor='github_bridge' if os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SENAMHI_BRIDGE_TOKEN') and name in ['rain','hydro'] else 'github_actions' if os.environ.get('GITHUB_ACTIONS')=='true' else 'interactive_cloud'
         status['sources'][name]={**previous,'executor':executor,'state':'error','lastAttempt':now,'error':'La última consulta aún no se completó.'}
         persist_data(base,data,status,root)

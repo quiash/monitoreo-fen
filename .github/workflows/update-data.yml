@@ -41,11 +41,11 @@ jobs:
         run: |
           python -m unittest discover -s tests -v
           python tools/validate_site.py
-      - name: Consultar COEN
-        timeout-minutes: 3
+      - name: Consultar GeoSINPAD
+        timeout-minutes: 8
         continue-on-error: true
         run: python tools/refresh_data.py --only coen
-      - name: Publicar estado COEN
+      - name: Publicar estado GeoSINPAD
         run: bash tools/publish_updates.sh
       - name: Consultar ANA
         timeout-minutes: 10
