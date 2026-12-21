@@ -35,4 +35,28 @@ class IndeciTests(unittest.TestCase):
             with self.assertRaises(ValueError):m.update_coen(data,'2026-11-12')
         self.assertEqual(data,old)
 
+    def test_same_day_backup_restores_api(self):
+        data={'meta':{'coenDate':'2026-11-09'},'events':[], 'coenSnapshots':{}}
+        raw={'type':'FeatureCollection','features':[{'properties':{'id':1,'Fecha de ocurrencia':'2026-11-12T10:00:00'},'geometry':None}]}
+        envelope={'schema':'fen-coen-sources/v1','date':'2026-11-12','data':m.pack({'api':raw})}
+        def fetch(url,**kwargs):
+            if url==m.COEN_BACKUP: return json.dumps(envelope).encode()
+            raise OSError('DNS')
+        with patch.dict(m.os.environ,{'GITHUB_ACTIONS':'true'}),patch.object(m,'fetch',side_effect=fetch):
+            self.assertEqual(m.read_coen_backup('2026-11-13'),{})
+            result=m.update_coen_api(data,'2026-11-12')
+        self.assertEqual(result['apiTransport'],'backup')
+        self.assertEqual(data['meta']['coenDate'],'2026-11-12')
+        self.assertEqual(len(data['events']),1)
+
+    def test_valid_portal_page_preserved_when_other_pages_fail(self):
+        data={}
+        def fetch(url,**kwargs):
+            if url==m.INDECI_REPORTS: return HTML.encode()
+            raise OSError('offline')
+        with patch.object(m,'fetch',side_effect=fetch):
+            result=m.update_indeci_reports(data,'2026-11-12')
+        self.assertEqual(result['portalReports'],1)
+        self.assertEqual(set(result['portalPageErrors']),{'2','3'})
+
 if __name__=='__main__':unittest.main()

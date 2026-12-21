@@ -37,3 +37,50 @@ class AnaExportTests(unittest.TestCase):
         self.assertEqual(row['FEC_AVANCE'], '25/11/2026')
         self.assertEqual(row['COSTO_DE_LA_ACTIVIDAD'], ficha['COSTO_DE_LA_ACTIVIDAD'])
         self.assertEqual(row['nombdep'], 'Cajamarca')  # Territorial correction is applied at export.
+
+    def test_excludes_desestimados_without_losing_inventory(self):
+        today = dt.date(2026, 12, 21)
+        attrs = dict.fromkeys(export_ana.FIELDS)
+        attrs.update(CODIGO='ABC', DECRETO='DS 164', nombdep='Lima', nombprov='Lima',
+                     nombdistri='Lima', SECTOR='Sector', META=10, AVANCEKM=5,
+                     VOLUMEN_M3=200, AVANCEDESCOLMA=100, ESTADO='En Ejecución',
+                     FEC_AVANCE='20/12/2026', COSTO_DE_LA_ACTIVIDAD=1000)
+        raw = {'features': [{'attributes': {**attrs, 'IDE_INTERVENCION': i, 'IDPC': i}}
+                            for i in range(536)]}
+        inventory = {(str(i), str(i)) for i in range(536)}
+        excluded = raw['features'][0]['attributes']
+        excluded.update(ESTADO='Desestimado', META=None, AVANCEKM=None,
+                        VOLUMEN_M3=None, AVANCEDESCOLMA=None, COSTO_DE_LA_ACTIVIDAD=None)
+        rows, cut = export_ana.catalog_rows(raw, inventory, today)
+        self.assertEqual(len(rows), 536)
+        self.assertEqual(len(export_ana.included_rows(rows)), 535)
+        self.assertEqual(sum(r['AVANCEKM'] for r in export_ana.included_rows(rows)), 2675)
+        from tempfile import TemporaryDirectory
+        from openpyxl import load_workbook
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            export_ana.details(rows, cut, out/'details.xlsx', 'ANA')
+            export_ana.summary(rows, cut, out/'summary.xlsx', 'ANA')
+            details = load_workbook(out/'details.xlsx')
+            self.assertIn('1 DESESTIMADOS', details.active['A4'].value)
+            self.assertEqual(details['Desestimados'].max_row, 2)
+            summary = load_workbook(out/'summary.xlsx').active
+            self.assertEqual(summary['R5'].value, 1)
+            self.assertEqual(summary['B5'].value, 535)
+            self.assertEqual(summary['C5'].value, 2675)
+            self.assertEqual(summary['D5'].value, 5350)
+
+    def test_catalog_desestimado_survives_older_date_and_report(self):
+        today = dt.date(2026, 12, 21)
+        row = dict.fromkeys(export_ana.FIELDS)
+        row.update(IDE_INTERVENCION=1, IDPC=1, CODIGO='ABC', DECRETO='DS 164',
+                   ESTADO='Ejecutado', FEC_AVANCE='20/12/2026', META=5, AVANCEKM=5)
+        old = {'features': [{'attributes': row}]}
+        catalog = {'features': [{'attributes': {**row, 'ESTADO': 'Desestimado',
+                                                'FEC_AVANCE': '19/12/2026'}}]}
+        report = {'id':'1','code':'ABC','legal':'DS164','date':'2026-12-21',
+                  'period':'1','state':'Ejecutado','totals':{'META':5,'AVANCEKM':5,
+                  'VOLUMEN_M3':10,'AVANCEDESCOLMA':10}}
+        with patch.object(export_ana, 'catalog_rows'):
+            actual = export_ana.reconcile(old, catalog, [report], set(), today)
+        self.assertEqual(actual['features'][0]['attributes']['ESTADO'], 'Desestimado')

@@ -15,6 +15,7 @@ ANA_CATALOG = 'https://snirhgeo.ana.gob.pe/server/rest/services/PC_Priorizados_2
 ANA_BACKUP = 'https://raw.githubusercontent.com/quiash/monitoreo-fen/ana-source-cache/ana-sources.json'
 ANA_CATALOG_QUERY = ANA_CATALOG + '?' + urlencode({'where':'1=1', 'outFields':'*', 'returnGeometry':'false', 'f':'json'})
 COEN = 'https://coen.indeci.gob.pe/api/v2/mer/emergencies/geojson-last-emergencies?daysAgo=30'
+COEN_BACKUP = 'https://raw.githubusercontent.com/quiash/monitoreo-fen/coen-source-cache/coen-sources.json'
 RAIN_PAGE = 'https://www.senamhi.gob.pe/mapas/mapa-monitoreo-meteo/monitoreo-precipitacion.php'
 WFS = 'https://idesep.senamhi.gob.pe/geoserver/monitoreo_meteorologico/ows'
 WCS = 'https://idesep.senamhi.gob.pe/geoserver/monitoreo_meteorologico/wcs'
@@ -181,15 +182,39 @@ def parse_indeci_reports(html, today):
     return rows
 
 
+def read_coen_backup(today):
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        return {}
+    try:
+        envelope = json.loads(fetch(COEN_BACKUP, timeout=12, retries=1))
+        if envelope.get('schema') != 'fen-coen-sources/v1' or envelope.get('date') != today:
+            return {}
+        return unpack(envelope['data'])
+    except Exception as exc:
+        print(f'COEN: respaldo no disponible ({exc}).', flush=True)
+        return {}
+
+
 def update_indeci_reports(data, today):
     previous=data.get('coenDocuments',{})
     existing={row['id']:copy.deepcopy(row) for row in previous.get('reports',[])}
-    found={}; pages=0
+    found={}; pages=0; page_errors={}; transports=set(); backup=None
     # Bounded rolling window. Historical entries are retained, even when no longer listed.
     for page in range(1,4):
         url=INDECI_REPORTS if page==1 else INDECI_REPORTS+'page/'+str(page)+'/'
-        rows=parse_indeci_reports(fetch(url,timeout=15,retries=1).decode('utf-8'),today)
+        try:
+            rows=parse_indeci_reports(fetch(url,timeout=15,retries=1).decode('utf-8'),today)
+            transports.add('direct')
+        except Exception as exc:
+            if backup is None: backup=read_coen_backup(today)
+            try:
+                rows=parse_indeci_reports(backup['portal'][str(page)],today)
+                transports.add('backup')
+            except Exception:
+                page_errors[str(page)]=str(exc)
+                continue
         found.update({row['id']:row for row in rows}); pages+=1
+    if not found: raise ValueError('Portal INDECI sin reportes reconocidos: '+dumps(page_errors))
     for ident,row in found.items():
         old=existing.get(ident,{})
         if old and old.get('pdfUrl')!=row['pdfUrl']:
@@ -215,7 +240,8 @@ def update_indeci_reports(data, today):
         for ident,result in pool.map(download,pending): existing[ident].update(result)
     reports=sorted(existing.values(),key=lambda r:(r['publishedDate'],r['id']),reverse=True)
     data['coenDocuments']={'sourceUrl':INDECI_REPORTS,'queriedAt':today,'latestPublication':max(r['publishedDate'] for r in found.values()),'pagesChecked':pages,'reports':reports,'coverage':'Últimas tres páginas por consulta; archivo acumulativo de documentos, sin equivalencia con emergencias únicas.'}
-    return {'portalCut':today,'portalLatestPublication':data['coenDocuments']['latestPublication'],'portalReports':len(reports),'portalPdfDownloaded':sum(bool(r.get('pdfSha256')) for r in reports),'portalUrl':INDECI_REPORTS}
+    return {'portalCut':today,'portalLatestPublication':data['coenDocuments']['latestPublication'],'portalReports':len(reports),'portalPdfDownloaded':sum(bool(r.get('pdfSha256')) for r in reports),'portalUrl':INDECI_REPORTS,'portalTransport':'+'.join(sorted(transports)),
+            'portalPageErrors':page_errors}
 
 
 def update_coen(data, today):
@@ -233,12 +259,29 @@ def update_coen(data, today):
     except Exception as exc: errors['portal']=str(exc)
     if api is None and portal is None: raise ValueError('COEN: '+dumps(errors))
     result=api or {'cut':data['meta']['coenDate'],'records':len(data.get('events',[])),'url':COEN}
-    return {**result,**(portal or {}),'partial':bool(errors),'apiState':'ok' if api else 'error','portalState':'ok' if portal else 'error','sourceErrors':errors}
+    portal_partial=bool(portal and portal.get('portalPageErrors'))
+    return {**result,**(portal or {}),'partial':bool(errors) or portal_partial,'apiState':'ok' if api else 'error','portalState':('partial' if portal_partial else 'ok') if portal else 'error','sourceErrors':errors}
+
+
+def validate_coen_geojson(raw, today):
+    if raw.get('type') != 'FeatureCollection' or not raw.get('features'): raise ValueError('COEN vacío o sin GeoJSON válido')
+    for feature in raw['features']:
+        p=feature['properties']; ident=str(p['id'])
+        occurred=p.get('Fecha de ocurrencia') or p.get('Fecha de registro')
+        if not occurred or not re.match(r'^20\d\d-\d\d-\d\dT', occurred): raise ValueError('Fecha COEN no reconocida')
+        if occurred[:10]>today: raise ValueError('Fecha futura COEN')
 
 
 def update_coen_api(data, today):
-    raw = json.loads(fetch(COEN, timeout=20, retries=2))
-    if raw.get('type') != 'FeatureCollection' or not raw.get('features'): raise ValueError('COEN vacío o sin GeoJSON válido')
+    transport='direct'
+    try:
+        raw=json.loads(fetch(COEN, timeout=20, retries=2))
+        validate_coen_geojson(raw,today)
+    except Exception as exc:
+        raw=read_coen_backup(today).get('api')
+        if raw is None: raise ValueError(f'COEN API: {exc}; sin respaldo válido del día') from exc
+        validate_coen_geojson(raw,today)
+        transport='backup'
     existing = {str(row['id']): row for row in data['events']}
     changed = 0
     for feature in raw['features']:
@@ -267,7 +310,7 @@ def update_coen_api(data, today):
     data['meta']['coenDate'] = today
     data['meta']['coenCuts'] = sorted(data['coenSnapshots'])
     data['meta']['missingCoordinates'] = sum(not row.get('coords') for row in data['events'])
-    return {'cut': today, 'records': len(raw['features']), 'changed': changed, 'latestObservation': max(row['properties'].get('Fecha de ocurrencia', '') for row in raw['features'])[:10], 'url': COEN}
+    return {'cut': today, 'records': len(raw['features']), 'changed': changed, 'latestObservation': max((row['properties'].get('Fecha de ocurrencia') or row['properties']['Fecha de registro']) for row in raw['features'])[:10], 'url': COEN, 'apiTransport':transport}
 
 
 def update_ana_reports(data, today, *, snapshot=None):

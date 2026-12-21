@@ -25,6 +25,8 @@ FIELDS = (
     'FEC_AVANCE',
 )
 CATEGORIES = ('En Ejecución con avance', 'Por Ejecutar', 'En Ejecución sin avance', 'Ejecutado')
+EXCLUDED = 'Desestimado'
+EXPORT_POLICY = 'exclude-desestimados-v1'
 COLORS = ('DAE9F8', 'FCE8D7', 'FFF2CE', 'E0EEDC')
 MOVEMENT = {'H': 'AVANCEKM', 'I': 'META', 'K': 'COSTO_DE_LA_ACTIVIDAD',
             'L': 'VOLUMEN_M3', 'M': 'AVANCEDESCOLMA'}
@@ -37,6 +39,14 @@ MAP_COLORS = {
     'LALIBERTAD': '#91CBC8', 'ANCASH': '#DF9A7C', 'LIMA': '#5B88AD',
     'CALLAO': '#5B88AD', 'ICA': '#A2CB8E', 'AREQUIPA': '#A4ABD1',
 }
+
+
+def is_excluded(state):
+    return norm(state) in ('DESESTIMADO', 'DESESTIMADA')
+
+
+def included_rows(rows):
+    return [row for row in rows if row['category'] != EXCLUDED]
 
 
 def catalog_rows(raw, inventory, today):
@@ -60,8 +70,13 @@ def catalog_rows(raw, inventory, today):
         dep = norm(row['nombdep'])
         dep = territories.get(dep, dep)
         row['nombdep'] = departments.setdefault(dep, 'Callao' if dep == 'CALLAO' else row['nombdep'])
+        state = norm(row['ESTADO'])
+        excluded = is_excluded(state)
         for key in MOVEMENT.values():
             value = row[key]
+            if excluded:
+                row[key] = None  # Never feed excluded quantities into totals.
+                continue
             if key == 'COSTO_DE_LA_ACTIVIDAD' and value in (None, ''):
                 row[key] = None
                 continue
@@ -74,7 +89,10 @@ def catalog_rows(raw, inventory, today):
             if day > today:
                 raise ValueError(f'Fecha futura de avance para {identity}')
             dates.append(day)
-        state = norm(row['ESTADO'])
+        if excluded:
+            row['category'] = EXCLUDED
+            rows.append(row)
+            continue
         if state not in ('EJECUTADO', 'POREJECUTAR', 'ENEJECUCION'):
             raise ValueError(f'Estado desconocido para {identity}')
         if row['META'] > 0 and row['AVANCEKM'] >= row['META']:
@@ -138,7 +156,8 @@ def details(rows, cut, path, source):
     header(sheet, 1, 14, 'ANA | PUNTOS CRÍTICOS', bg=BLUE, fg='FFFFFF', bold=True, height=27)
     header(sheet, 3, 14, f'Fuente: {source} · Último avance el {cut:%d/%m/%Y}')
     counts = Counter(row['category'] for row in rows)
-    header(sheet, 4, 14, f'536 PUNTOS · {counts[CATEGORIES[1]]} POR EJECUTAR · '
+    active = included_rows(rows)
+    header(sheet, 4, 14, f'{len(rows)} PUNTOS · {counts[EXCLUDED]} DESESTIMADOS (EXCLUIDOS) · {len(active)} CONSIDERADOS · {counts[CATEGORIES[1]]} POR EJECUTAR · '
            f'{counts[CATEGORIES[2]]} SIN AVANCE EN KM · {counts[CATEGORIES[0]]} CON AVANCE EN KM · '
            f'{counts[CATEGORIES[3]]} EJECUTADOS', bg='E8EFF6', bold=True)
     sheet.append([])
@@ -209,8 +228,19 @@ def details(rows, cut, path, source):
         ratios(n)
         return n
 
-    for label, group in group_rows(rows, 'nombdep').items():
+    for label, group in group_rows(active, 'nombdep').items():
         section(group, 0, (label,))
+    excluded = book.create_sheet('Desestimados')
+    excluded.append(['Departamento', 'Provincia', 'Distrito', 'IDPC', 'ID intervención', 'Sector', 'Estado oficial'])
+    style_row(excluded, 1, 7, bg=BLUE, fg='FFFFFF', bold=True, height=25)
+    for col, width in zip('ABCDEFG', (23, 25, 25, 12, 18, 45, 25)):
+        excluded.column_dimensions[col].width = width
+    for row in rows:
+        if row['category'] == EXCLUDED:
+            pos = excluded.max_row + 1
+            for col, key in enumerate(('nombdep', 'nombprov', 'nombdistri', 'IDPC', 'IDE_INTERVENCION', 'SECTOR', 'ESTADO'), 1):
+                safe_text(excluded.cell(pos, col), row[key])
+    excluded.freeze_panes = 'A2'
     book.save(path)
 
 
@@ -218,19 +248,22 @@ def summary(rows, cut, path, source):
     from openpyxl.utils import get_column_letter
 
     book, sheet = workbook('Por departamento')
-    header(sheet, 1, 17, 'ANA | PUNTOS CRÍTICOS POR DEPARTAMENTO',
+    header(sheet, 1, 18, 'ANA | PUNTOS CRÍTICOS POR DEPARTAMENTO',
            bg=BLUE, fg='FFFFFF', bold=True, height=26)
-    header(sheet, 2, 17, f'Fuente: {source} · Último avance el {cut:%d/%m/%Y}')
+    header(sheet, 2, 18, f'Fuente: {source} · Último avance el {cut:%d/%m/%Y} · Desestimados excluidos de metas y avances')
     sheet.merge_cells('A3:A4')
     sheet['A3'] = 'DEPARTAMENTO'
-    style_row(sheet, 3, 17, bg=BLUE, fg='FFFFFF', bold=True)
-    style_row(sheet, 4, 17, bg='ECF2F7', bold=True)
+    style_row(sheet, 3, 18, bg=BLUE, fg='FFFFFF', bold=True)
+    style_row(sheet, 4, 18, bg='ECF2F7', bold=True)
     for idx, category in enumerate(CATEGORIES):
         start = 2 + idx * 4
         sheet.merge_cells(start_row=3, start_column=start, end_row=3, end_column=start + 3)
         sheet.cell(3, start, 'EJECUTADO (≥100 %)' if idx == 3 else category.upper())
         for offset, label in enumerate(('Número', 'Avance (km)', 'Meta (km)', '%')):
             sheet.cell(4, start + offset, label)
+    sheet.cell(3, 18, 'DESESTIMADOS')
+    sheet.cell(4, 18, 'Número excluido')
+    sheet.column_dimensions['R'].width = 20
     sheet.freeze_panes = 'B5'
     sheet.column_dimensions['A'].width = 23
     for col in range(2, 18):
@@ -240,8 +273,9 @@ def summary(rows, cut, path, source):
     last = len(departments) + 5
     for n, (name, group) in enumerate([*departments.items(), ('TOTAL', rows)], 5):
         sheet.cell(n, 1, name)
-        style_row(sheet, n, 17, bg=BLUE if n == last else 'FFFFFF',
+        style_row(sheet, n, 18, bg=BLUE if n == last else 'FFFFFF',
                   fg='FFFFFF' if n == last else BLUE, bold=n == last)
+        sheet.cell(n, 18, f'=SUM(R5:R{n-1})' if n == last else sum(r['category'] == EXCLUDED for r in group))
         for idx, category in enumerate(CATEGORIES):
             col = 2 + idx * 4
             subset = [r for r in group if r['category'] == category]
@@ -279,6 +313,7 @@ def department_map(rows, cut, path, source):
         raise ValueError('Los límites departamentales no cubren el inventario ANA.')
 
     def values(group):
+        group = included_rows(group)
         advance = sum(row['AVANCEKM'] for row in group)
         target = sum(row['META'] for row in group)
         return advance, target, 100 * advance / target if target else None
@@ -327,12 +362,13 @@ def department_map(rows, cut, path, source):
     advance, target, pct = values(rows)
     national_pct = f'{pct:.2f}%'.replace('.', ',') if pct is not None else '—'
     for idx, (label, val) in enumerate((
-        ('Número de puntos críticos', len(rows)),
+        ('Puntos críticos considerados', len(included_rows(rows))),
+        ('Puntos desestimados (excluidos)', len(rows) - len(included_rows(rows))),
         ('Extensión intervenida', f'{advance:.1f}'.replace('.', ',') + ' km'),
         ('Extensión meta', f'{target:.1f}'.replace('.', ',') + ' km'),
         ('Avance físico', national_pct),
     )):
-        fig.text(.24, .135 - idx * .027, f'{label}: {val}', fontsize=13)
+        fig.text(.24, .148 - idx * .022, f'{label}: {val}', fontsize=13)
     fig.text(.05, .025, f'Fuente: {source} · Último avance registrado: {cut:%d/%m/%Y}.\n'
              'Límites departamentales referenciales: juaneladio/peru-geojson (MPL 2.0).',
              fontsize=8, color='#64748B')
@@ -378,7 +414,8 @@ def reconcile(previous, catalog, reports, inventory, today):
             prior = points.get(ident)
             if raw is previous and 'reportPeriod' in feature:
                 record['reportPeriod'] = feature['reportPeriod']
-            if prior and observation(row) < observation(prior['attributes']):
+            if (prior and not is_excluded(row['ESTADO']) and not is_excluded(prior['attributes']['ESTADO'])
+                    and observation(row) < observation(prior['attributes'])):
                 for field in (*PROGRESS, 'ESTADO', 'FEC_AVANCE'):
                     row[field] = prior['attributes'][field]
                 if 'reportPeriod' in prior:
@@ -398,12 +435,18 @@ def reconcile(previous, catalog, reports, inventory, today):
         if day > today or day < published or (day == published and not same_period):
             continue
         state = report['state']
+        # The official catalog's excluded status cannot be revived by an accumulated report.
+        if is_excluded(row['ESTADO']) and not is_excluded(state):
+            continue
         totals = {field: number(report['totals'].get(field)) for field in PROGRESS}
-        if norm(state) not in ('EJECUTADO', 'POREJECUTAR', 'ENEJECUCION') or any(
+        if is_excluded(state):
+            row.update(ESTADO=state, FEC_AVANCE=day.strftime('%d/%m/%Y'))
+        elif norm(state) not in ('EJECUTADO', 'POREJECUTAR', 'ENEJECUCION') or any(
             value is None or value < 0 for value in totals.values()
         ):
             continue
-        row.update(totals, ESTADO=state, FEC_AVANCE=day.strftime('%d/%m/%Y'))
+        else:
+            row.update(totals, ESTADO=state, FEC_AVANCE=day.strftime('%d/%m/%Y'))
         point['reportPeriod'] = report['period']
     return {'features': [points[key] for key in sorted(points)]}
 
@@ -415,7 +458,7 @@ def generate(catalog, reports=(), *, force=False):
     snapshot = reconcile(baseline, catalog, reports, inventory, today)
     rows, cut = catalog_rows(snapshot, inventory, today)
     source = REPORT_SOURCE if any('reportPeriod' in item for item in snapshot['features']) else SOURCE
-    digest = hashlib.sha256(dumps([source, rows]).encode()).hexdigest()
+    digest = hashlib.sha256(dumps([EXPORT_POLICY, source, rows]).encode()).hexdigest()
     previous = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {}
     if previous.get('cut', '') > cut.isoformat():
         raise ValueError('La consulta ANA es anterior al corte publicado.')
@@ -437,6 +480,8 @@ def generate(catalog, reports=(), *, force=False):
         for filename, _ in products.values():
             (tmp / filename).replace(OUTPUT / filename)
         manifest = {'cut': cut.isoformat(), 'digest': digest, 'records': len(rows), 'source': source,
+                    'policy': EXPORT_POLICY, 'excluded': len(rows) - len(included_rows(rows)),
+                    'included': len(included_rows(rows)),
                     'files': {key: product[0] for key, product in products.items()}}
         (tmp / 'latest.json').write_text(dumps(manifest) + '\n', encoding='utf-8')
         atomic_json(SNAPSHOT, {'encoding': 'gzip-base64', 'data': pack(snapshot)})
@@ -454,7 +499,11 @@ def main():
     if args.if_ana_updated:
         ana = latest_ana_status()
         if ana is None:
-            return
+            manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {}
+            if manifest.get('policy') == EXPORT_POLICY:
+                return
+            # Re-export the last validated live sources after a methodology change.
+            ana = json.loads((ROOT / 'data' / 'status.json').read_text())['sources'].get('ana', {})
         try:
             patch = load_live()
             fresh = ana.get('lastAttempt') == ana.get('lastSuccess') and ana.get('state') in ('ok', 'partial')
