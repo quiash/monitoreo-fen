@@ -1,0 +1,22 @@
+name: Verificar formatos públicos INDECI
+on:
+  push:
+    paths: ['.github/workflows/check-indeci.yml']
+permissions:
+  contents: read
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          PYTHONPATH=tools python - <<'PY'
+          import refresh_data as m
+          docs=m.load_live()['coenDocuments']['reports']
+          docs=[r for r in docs if r.get('textGzip')]
+          print('Documentos',len(docs))
+          import re
+          for name,seq in [('title',[r['title'] for r in docs]),('body',[m.unpack(r['textGzip']) for r in docs])]:
+              for pattern in [r'HECHOS',r'HECHOS\s*:\s*EL',r'EL \d+ DE \w+ DEL? 2026',r'EL \d+ DE \w+',r'EN EL DISTRITO DE',r'DISTRITO DE',r'DISTRITO DE .+? [-–—] [A-ZÁÉÍÓÚÑÜ ]+$',r'PROVINCIA DE',r'2026',r'LLUVIAS',r'INCENDIO']:
+                  print(name,pattern,sum(bool(re.search(pattern,' '.join(t.upper().split()))) for t in seq))
+          PY
