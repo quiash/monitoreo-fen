@@ -10,6 +10,7 @@ class CatalogTests(unittest.TestCase):
 
     def fixture(self):
         data={'meta':{'anaDate':'2026-11-10','anaPreviousDate':'2026-11-09','anaCuts':['2026-11-10','2026-11-09']},'ana':[]}
+        self.enterContext(patch.dict(m.ANA_FIXED,{f'{i}:{10000+i}':['Lima']*3 for i in range(536)}))
         rows=[]
         for i in range(536):
             a={'IDE_INTERVENCION':i,'IDPC':10000+i,'CODIGO':f'{i:04}-2026-ANA-AAA','DECRETO':'DS 164','nombdep':'Lima','nombprov':'Lima','nombdistri':'Lima','AVANCEKM':1,'FEC_AVANCE':'10/11/2026','COSTO_DE_LA_ACTIVIDAD':100}
@@ -121,7 +122,8 @@ class CatalogTests(unittest.TestCase):
         with patch.object(m, 'fetch_ana_catalog', return_value=raw):
             result = m.update_ana_catalog(data, '2026-11-12')
         self.assertEqual(result['updatedStates'], 536)
-        self.assertEqual(data['ana'][0]['current']['nombdistri'], 'Lurigancho')
+        self.assertEqual(data['ana'][0]['current']['nombdistri'], 'Lima')
+        self.assertEqual(result['territoryDifferences'][0]['reported'][2], 'Lurigancho')
         self.assertEqual(data['ana'][0]['previous']['nombdistri'], 'Lima')
 
     def test_backup_uses_only_current_date_and_validated_catalog(self):
@@ -136,3 +138,4 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(result['reports']['state'], 'error')
 
 if __name__=='__main__':unittest.main()
+

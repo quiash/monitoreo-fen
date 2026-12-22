@@ -570,6 +570,13 @@ render=function(){
  $('histogram').querySelectorAll('button[data-day]').forEach(button=>{if(!cut||button.dataset.day>cut||button.dataset.day<DATA.meta.geoSinpadStart){button.title=fullDate(button.dataset.day)+': sin actualización GeoSINPAD';button.setAttribute('aria-label',button.title);button.style.opacity='.25';}});
 };
 
-async function init(){try{if(typeof window.TerritoryMap==='undefined')throw Error('No se pudo cargar el motor cartográfico.');await prepareWebData();DATA=applySiteUpdates(readEmbeddedData());DATA.coenLegacyEvents=DATA.events;DATA.events=DATA.geoSinpadEvents||[];DATA.meta.coenLegacyDate=DATA.meta.coenDate;DATA.meta.coenDate=DATA.meta.geoSinpadDate||'';renderSourceStatus(DATA);setupMap();setupControls();render();fit();$('loading').remove();window.addEventListener('resize',()=>map.invalidateSize());window.territorio={get filtered(){return filtered},get selected(){return selected},get data(){return DATA},map,selectRecord,render};}catch(error){$('loading').innerHTML=`<h2>No se pudo abrir el visor</h2><p class="error-message">${esc(error.message)}</p><button onclick="location.reload()">Volver a intentar</button>`;}}
+async function init(){try{if(typeof window.TerritoryMap==='undefined')throw Error('No se pudo cargar el motor cartográfico.');await prepareWebData();DATA=applySiteUpdates(readEmbeddedData());const fixed=await (await fetch('assets/ana-territory-20261118.json')).json();
+for(const point of DATA.ana){
+ const loc=fixed[point.id+':'+point.current.IDPC];
+ if(!loc)throw Error('Falta referencia territorial ANA '+point.id);
+ for(const row of [point.current,point.previous,...Object.values(point.history||{})])if(row)[row.nombdep,row.nombprov,row.nombdistri]=loc;
+}
+DATA.coenLegacyEvents=DATA.events;DATA.events=DATA.geoSinpadEvents||[];DATA.meta.coenLegacyDate=DATA.meta.coenDate;DATA.meta.coenDate=DATA.meta.geoSinpadDate||'';renderSourceStatus(DATA);setupMap();setupControls();render();fit();$('loading').remove();window.addEventListener('resize',()=>map.invalidateSize());window.territorio={get filtered(){return filtered},get selected(){return selected},get data(){return DATA},map,selectRecord,render};}catch(error){$('loading').innerHTML=`<h2>No se pudo abrir el visor</h2><p class="error-message">${esc(error.message)}</p><button onclick="location.reload()">Volver a intentar</button>`;}}
 window.addEventListener('DOMContentLoaded',()=>{window.__TERRITORIO_TEMPLATE__='<!doctype html>\n'+document.documentElement.outerHTML;init();},{once:true});
+
 

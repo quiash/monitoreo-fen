@@ -26,7 +26,7 @@ FIELDS = (
 )
 CATEGORIES = ('En Ejecución con avance', 'Por Ejecutar', 'En Ejecución sin avance', 'Ejecutado')
 EXCLUDED = 'Desestimado'
-EXPORT_POLICY = 'exclude-desestimados-v1'
+EXPORT_POLICY = 'exclude-desestimados-fixed-20261118-v2'
 COLORS = ('DAE9F8', 'FCE8D7', 'FFF2CE', 'E0EEDC')
 MOVEMENT = {'H': 'AVANCEKM', 'I': 'META', 'K': 'COSTO_DE_LA_ACTIVIDAD',
             'L': 'VOLUMEN_M3', 'M': 'AVANCEDESCOLMA'}
@@ -527,3 +527,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

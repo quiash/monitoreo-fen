@@ -51,7 +51,8 @@ class AnaExportTests(unittest.TestCase):
         excluded = raw['features'][0]['attributes']
         excluded.update(ESTADO='Desestimado', META=None, AVANCEKM=None,
                         VOLUMEN_M3=None, AVANCEDESCOLMA=None, COSTO_DE_LA_ACTIVIDAD=None)
-        rows, cut = export_ana.catalog_rows(raw, inventory, today)
+        with patch.object(export_ana, 'ana_territory', return_value={}):
+            rows, cut = export_ana.catalog_rows(raw, inventory, today)
         self.assertEqual(len(rows), 536)
         self.assertEqual(len(export_ana.included_rows(rows)), 535)
         self.assertEqual(sum(r['AVANCEKM'] for r in export_ana.included_rows(rows)), 2675)
@@ -84,3 +85,4 @@ class AnaExportTests(unittest.TestCase):
         with patch.object(export_ana, 'catalog_rows'):
             actual = export_ana.reconcile(old, catalog, [report], set(), today)
         self.assertEqual(actual['features'][0]['attributes']['ESTADO'], 'Desestimado')
+

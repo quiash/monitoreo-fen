@@ -566,18 +566,15 @@ def fetch_ana_catalog():
 ANA_TERRITORY_FIELDS = ('nombdep', 'nombprov', 'nombdistri')
 
 
+ANA_FIXED = json.loads((ROOT/'assets/ana-territory-20261118.json').read_text(encoding='utf8'))
+if len(ANA_FIXED)!=536 or any(len(v)!=3 or not all(v) for v in ANA_FIXED.values()):
+    raise ValueError('Referencia territorial ANA incompleta')
+
 def ana_territory(row):
-    territory = tuple(row.get(key) for key in ANA_TERRITORY_FIELDS)
-    if not all(norm(part) for part in territory):
-        raise ValueError(f"Ubicación ANA incompleta: {row.get('IDE_INTERVENCION')}")
-    if str(row.get('IDPC')) == '18068':
-        corrected = ('La Libertad', 'Sánchez Carrión', 'Sanagorán')
-        if (str(row.get('IDE_INTERVENCION')), norm(row.get('SECTOR'))) != ('3382', 'VILCAS'):
-            raise ValueError('La intervención esperada de Vilcas no coincide.')
-        if tuple(map(norm, territory)) not in (('CAJAMARCA', 'CAJABAMBA', 'CAJABAMBA'), tuple(map(norm, corrected))):
-            raise ValueError('Vilcas tiene una ubicación territorial distinta. Revisar la ficha.')
-        territory = corrected
-    return dict(zip(ANA_TERRITORY_FIELDS, territory))
+    key=f"{row['IDE_INTERVENCION']}:{row['IDPC']}"
+    if key not in ANA_FIXED:
+        raise ValueError('Identidad sin referencia territorial: '+key)
+    return dict(zip(ANA_TERRITORY_FIELDS, ANA_FIXED[key]))
 
 
 def update_ana_catalog(data, today):
@@ -631,12 +628,16 @@ def apply_ana_catalog(data, today, raw, *, transport):
         point['previous'] = point['history'][prior]
         point.update(current=after, currentSource='ana_feature_server', currentSourceDate=today)
         point['history'][today] = copy.deepcopy(after)
+    differences = [{'id':point['id'],'idpc':row['IDPC'],'reported':[row.get(k) for k in territory],
+                    'fixed':list(territory.values())} for point,row,territory in matches
+                   if any(norm(row.get(k))!=norm(v) for k,v in territory.items())]
+    if differences: print(f'::warning::ANA: {len(differences)} diferencias territoriales. Ver status.json')
     data['anaCatalog'] = {'url':url, 'queriedAt':dt.datetime.now(LIMA).isoformat(timespec='seconds'),
         'records':len(rows), 'latestObservation':max(observation_dates),
         'encoding':'gzip-base64', 'originalGzip':pack(raw)}
     data['meta'].update(anaPreviousDate=max((c for c in data['meta']['anaCuts'] if c < today), default=data['meta']['anaDate']),
         anaDate=today, anaCuts=sorted(set(data['meta']['anaCuts']+[today]), reverse=True))
-    return {'records':len(rows), 'updatedStates':len(matches), 'latestObservation':max(observation_dates), 'url':url, 'transport':transport,
+    return {'territoryReference':'2026-11-18','territoryDifferences':differences,'records':len(rows), 'updatedStates':len(matches), 'latestObservation':max(observation_dates), 'url':url, 'transport':transport,
         **{k:raw[k] for k in ['downloadMode','batchCount','batchSize','requestTimeoutSeconds','requestAttempts'] if k in raw}}
 
 
@@ -879,4 +880,5 @@ def refresh(root=ROOT, only=None):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--only',nargs='+',choices=['coen','ana','rain','hydro']);args=parser.parse_args()
     refresh(only=args.only)
+
 
