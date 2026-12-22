@@ -30,6 +30,8 @@ jobs:
       SENAMHI_BRIDGE_TOKEN: ${{ secrets.SENAMHI_BRIDGE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -69,3 +71,4 @@ jobs:
       - name: Publicar actualización de ríos
         if: ${{ env.SENAMHI_BRIDGE_TOKEN != '' || vars.FEN_SENAMHI_RUNNER == 'github' }}
         run: bash tools/publish_updates.sh
+

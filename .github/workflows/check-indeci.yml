@@ -12,6 +12,8 @@ jobs:
       - run: |
           PYTHONPATH=tools python - <<'PY'
           import datetime
+          import refresh_data as m
+          docs=m.load_live()["coenDocuments"]["reports"]
           today=datetime.datetime.now(m.LIMA).date().isoformat()
           dates=[]
           for doc in docs:
