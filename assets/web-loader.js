@@ -107,7 +107,7 @@ function renderSourceStatus(data){
  if(window.__siteUpdateWarning){const p=document.createElement('p');p.textContent=window.__siteUpdateWarning;host.appendChild(p);}
  const cards=el('method').querySelectorAll('.source-card');
  if(cards[5]){const p=cards[5].querySelector('p');if(p)p.textContent='SENAMHI · '+Object.keys(data.rainHistory).length+' acumulados diarios conservados. Último periodo: '+format(data.rainSurface.periodStart)+' 07:00–'+format(data.rainSurface.periodEnd)+' 07:00, hora Perú. Superficie derivada de la grilla oficial; estaciones con valores observados. Las fechas sin capa se indican sin sustituir datos.';}
- if(cards[0]){cards[0].replaceChildren();const p=document.createElement('p');p.textContent='GeoSINPAD / INDECI · '+data.events.length.toLocaleString('es-PE')+' puntos registrados. Última fecha de ocurrencia publicada: '+format(data.meta.coenDate)+'. Consulta: '+format(data.meta.geoSinpadQueryDate)+'. Cada registro corresponde a un punto oficial, no necesariamente a una emergencia única. El histórico COEN se conserva separado en la base. No se atribuyen automáticamente al FEN.';cards[0].appendChild(p);}
+ if(cards[0]){cards[0].replaceChildren();const p=document.createElement('p');p.textContent=data.meta.geoSinpadPartial?'INDECI · Cobertura parcial. Las referencias distritales son aproximadas. La ausencia de reportes no implica ausencia de emergencias.':'GeoSINPAD / INDECI · '+data.events.length.toLocaleString('es-PE')+' puntos registrados. Última fecha de ocurrencia publicada: '+format(data.meta.coenDate)+'. Consulta: '+format(data.meta.geoSinpadQueryDate)+'. Cada registro corresponde a un punto oficial, no necesariamente a una emergencia única. El histórico COEN se conserva separado en la base. No se atribuyen automáticamente al FEN.';cards[0].appendChild(p);}
  if(cards[1]){cards[1].replaceChildren();const p=document.createElement('p');p.textContent='ANA · inventario de 536 puntos. Atributos consultados al '+format(data.meta.anaDate)+'. Diario: '+data.anaDiary.sourceRowCount.toLocaleString('es-PE')+' filas; '+data.anaDiary.matchedPoints+' puntos vinculados por ficha. Normas y periodos separados. Se excluyen fechas futuras de los cálculos. La suma diaria puede diferir del acumulado oficial. Trazados conservados del inventario original.';cards[1].appendChild(p);}
 }
 async function createPortableSiteTemplate(){
@@ -120,4 +120,5 @@ async function createPortableSiteTemplate(){
  for(const id of ['embeddedData','rainClimateReference','liveData','sourceStatusData']){const payload=document.getElementById(id).textContent.replace(/</g,'\\u003c');html=html.replace(new RegExp('(<script\\b[^>]*id="'+id+'"[^>]*>)[\\s\\S]*?(<\\/script\\s*>)'),(_,open,close)=>open+payload+close);}
  window.__TERRITORIO_TEMPLATE__=html;window.__portablePrepared=true;
 }
+
 

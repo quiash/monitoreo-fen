@@ -327,8 +327,108 @@ def update_geosinpad_api(data,today):
             'uniqueSinpad':len({r['sinpad'] for r in records}),'missingCoordinates':sum(not r['coords'] for r in records),'apiTransport':transport}
 
 
+SINPAD_PUBLIC='https://sinpad2.indeci.gob.pe/sinpad2/faces/public/listSinpadEnviadosPubli.xhtml'
+DISTRICTS=json.loads((ROOT/'tools/districts.json').read_text(encoding='utf8'))['districts']
+DISTRICT_KEYS={tuple(map(norm,v[:3])):key for key,v in DISTRICTS.items()}
+
+def district_event(key,day,hazard,code_,source,url,ident):
+    dep,prov,dist,lat,lon=DISTRICTS[key]
+    return dict(id=ident,source=source,sinpad=code_,report='',type='reporte_emergencia',
+        state='referencia_distrital',department=dep,province=prov,district=dist,ubigeo=key,
+        hazard=hazard,hazardGroup='',date=day,dateSource=source,occurred=day,originalDate=day,
+        coords=[lat,lon],approximate=True,url=url,metrics=[],exposure=[],duplicateCandidate=False,
+        note='Referencia distrital aproximada. No utilizar para distancias.')
+
+class PublicRows(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows=[]; self.row=None; self.cell=None
+    def handle_starttag(self,tag,attrs):
+        if tag=='tr': self.row=[]
+        if tag=='td' and self.row is not None:self.cell=[]
+        if tag=='br' and self.cell is not None:self.cell.append('/')
+    def handle_data(self,value):
+        if self.cell is not None:self.cell.append(value)
+    def handle_endtag(self,tag):
+        if tag=='td' and self.cell is not None:
+            self.row.append(' '.join(' '.join(self.cell).split())); self.cell=None
+        if tag=='tr' and self.row is not None:
+            self.rows.append(self.row);self.row=None
+
+def public_events(html,today):
+    parser=PublicRows();parser.feed(html)
+    for row in parser.rows:
+        for i,cell in enumerate(row):
+            if not re.fullmatch(r'\d{5,10}',cell) or len(row)<i+5:continue
+            key=DISTRICT_KEYS.get(tuple(map(norm,row[i+3].split('/'))))
+            stamp=re.search(r'\b(\d{1,2}/\d{1,2}/20\d\d)\b',row[i+4])
+            if not key or not stamp:continue
+            try:day=dt.datetime.strptime(stamp[1],'%d/%m/%Y').date().isoformat()
+            except ValueError:continue
+            if GEOSINPAD_START<=day<=today and row[i+2]:
+                yield district_event(key,day,row[i+2],cell,'SINPAD',SINPAD_PUBLIC,'public-'+cell)
+                break
+
+MONTHS='ENERO FEBRERO MARZO ABRIL MAYO JUNIO JULIO AGOSTO SEPTIEMBRE OCTUBRE NOVIEMBRE DICIEMBRE'.split()
+
+def pdf_event(doc,today):
+    if not doc.get('textGzip') or not official_report_url(doc['pdfUrl'],True):return
+    body=' '.join(unpack(doc['textGzip']).upper().split()).replace('SETIEMBRE','SEPTIEMBRE')
+    start=re.search(r'HECHOS\s*[:.]?\s*EL\s+(\d{1,2})\s+DE\s+([A-Z]+)\s+DE[L]?\s+(20\d\d)',body)
+    if not start or start[2] not in MONTHS:return
+    day=dt.date(int(start[3]),MONTHS.index(start[2])+1,int(start[1])).isoformat()
+    if not GEOSINPAD_START<=day<=doc['publishedDate']<=today:return
+    title=' '.join(doc['title'].upper().split())
+    match=re.search(r'\bEN EL DISTRITO DE (.+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ ]+)$',title)
+    if not match:return
+    prefix=title[:match.start()]
+    hazard=re.split(r'20\d\d|HORAS|INDECI',prefix)[-1].strip(' /–—-.:')
+    if not hazard or len(hazard)>95:return
+    dep,dist=norm(match[2]),norm(match[1])
+    keys=[k for (d,p,t),k in DISTRICT_KEYS.items() if d==dep and t==dist]
+    if len(keys)!=1:return
+    key=keys[0]
+    if 'DISTRITODE'+dist not in norm(body[start.end():start.end()+1500]):return
+    codes=doc.get('sinpadCandidates',[])
+    if len(codes)>1:return
+    code_=codes[0] if codes else ''
+    return district_event(key,day,hazard,code_,'INDECI PDF',doc['pdfUrl'],'pdf-'+doc['id'])
+
+def fallback_events(data,today,errors):
+    old=data.get('geoSinpadEvents',[])
+    records=[r for r in old if not r.get('approximate')]
+    codes={r['sinpad'] for r in records if r['sinpad']}
+    signature=lambda r:(r['date'],str(r['ubigeo']).zfill(6),norm(r['hazard']))
+    seen={signature(r) for r in records}
+    try:
+        direct=list(public_events(fetch(SINPAD_PUBLIC,timeout=15,retries=1).decode('utf8'),today))
+        if not direct:errors['sinpad']='Sin filas públicas verificables en el listado inicial'
+    except Exception as exc:
+        errors['sinpad']=str(exc);direct=[]
+    docs=[]
+    for doc in data.get('coenDocuments',{}).get('reports',[]):
+        try:event=pdf_event(doc,today)
+        except Exception:continue
+        if event:docs.append(event)
+    prior=[r for r in old if r.get('approximate')]
+    for r in direct+[x for x in prior if x['source']=='SINPAD']+docs+prior:
+        sig=signature(r)
+        if r['sinpad'] in codes or (not r['sinpad'] and sig in seen):continue
+        if r['sinpad'] and sig in seen and any(not x['sinpad'] and signature(x)==sig for x in records):continue
+        records.append(r);seen.add(sig)
+        if r['sinpad']:codes.add(r['sinpad'])
+    if not records:return
+    records.sort(key=lambda r:(r['date'],r['id']))
+    data['geoSinpadEvents']=records
+    cut=records[-1]['date']
+    data['meta'].update(geoSinpadDate=cut,geoSinpadStart=records[0]['date'],geoSinpadPartial=True)
+    return dict(source='geosinpad',cut=cut,latestObservation=cut,records=len(records),
+        approximate=sum(bool(r.get('approximate')) for r in records),publicRows=len(direct),
+        pdfMatched=len(docs),url=GEOSINPAD,apiTransport='partial',missingCoordinates=sum(not r['coords'] for r in records))
+
+
 def update_geosinpad(data,today):
-    # The historical COEN events stay untouched; the portal is documentary only.
+
     errors={}; api=None; portal=None
     candidate=copy.deepcopy(data)
     try:
@@ -340,8 +440,14 @@ def update_geosinpad(data,today):
         portal=update_indeci_reports(candidate,today)
         data.clear();data.update(candidate)
     except Exception as exc: errors['portal']=str(exc)
-    if api is None and portal is None: raise ValueError('GeoSINPAD: '+dumps(errors))
-    result=api or {'source':'geosinpad','cut':data['meta'].get('geoSinpadDate'),'records':len(data.get('geoSinpadEvents',[])),'url':GEOSINPAD}
+    fallback=None
+    if api:
+        data['meta']['geoSinpadPartial']=False
+        api.update(approximate=0,publicRows=0,pdfMatched=0)
+    else:
+        fallback=fallback_events(data,today,errors)
+    if not (api or portal or fallback): raise ValueError('GeoSINPAD: '+dumps(errors))
+    result=api or fallback or {'source':'geosinpad','cut':data['meta'].get('geoSinpadDate'),'records':len(data.get('geoSinpadEvents',[])),'url':GEOSINPAD}
     portal_partial=bool(portal and portal.get('portalPageErrors'))
     return {**result,**(portal or {}),'partial':bool(errors) or portal_partial,'apiState':'ok' if api else 'error',
             'portalState':('partial' if portal_partial else 'ok') if portal else 'error','sourceErrors':errors}
