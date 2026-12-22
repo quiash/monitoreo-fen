@@ -27,6 +27,10 @@ jobs:
               except ValueError: continue
               if event: dates.append(event['date'])
           print('Documentos válidos',len(dates),max(dates,default=None))
-          for pat in [r'HECHOS.{0,130}?\\d{1,2}/\\d{1,2}/2026',r'HECHOS.{0,130}?\\d{1,2} DE \\w+ DE 2026',r'HECHOS.{0,130}?\\d{1,2} DE \\w+ DE L 2026',r'HECHOS.{0,130}?EL \\d+',r'HECHOS.{0,130}?\\d{1,2} DE \\w+']:
-              print('body',pat,sum(bool(re.search(pat,' '.join(m.unpack(r['textGzip']).upper().split()))) for r in docs))
+          texts=[' '.join(m.unpack(r['textGzip']).upper().split()) for r in docs]
+          for pat in [r'HECHOS.{0,180}?\d{1,2}/\d{1,2}/2026',r'HECHOS.{0,180}?\d{1,2} DE \w+ DEL? 2026',r'HECHOS.{0,180}?EL \d+',r'HECHOS.{0,180}?\d{1,2} DE \w+',r'HECHOS.{0,180}?2026',r'HECHOS.{0,180}?EL',r'HECHOS.{0,180}?\d',r'HECHOS.{0,180}?DICIEMBRE',r'HECHOS.{0,180}?\d+[/.-]\d+[/.-]\d+',r'HECHOS.{0,180}?\d+\s*DE\s*\w+\s*DE\s*2026',r'HECHOS.{0,180}?\d+\s*DE\s*\w+',r'HECHOS.{0,180}?FECHA',r'HECHOS.{0,180}?\d+\s*DIC',r'HECHOS.{0,180}?\d+\s*/\s*\d+\s*/\s*2026',r'HECHOS.{0,180}?\d+\s*DE\s*\w+\s*DEL?\s*2026']:
+              print('body',pat,sum(bool(re.search(pat,t)) for t in texts))
+          from collections import Counter
+          shapes=Counter(re.sub('[^0-9A-Z /:.-]','?',re.sub('[A-ZÁÉÍÓÚÑÜ]+','X',re.sub('[0-9]','0',t.split('HECHOS',1)[1][:65]))) for t in texts)
+          print('body',shapes.most_common(6))
           PY
