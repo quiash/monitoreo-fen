@@ -379,7 +379,10 @@ def pdf_event(doc,today):
     narrative=words[start.end():start.end()+1200] if start else words[:1200]
     when=re.search(r'\bEL (\d{1,2}) DE ([A-Z]+) DEL? (20\d\d)\b',narrative[:240])
     numeric=re.search(r'\bEL (\d{1,2}) (\d{1,2}) (20\d\d)\b',narrative[:240])
-    if when and when[2] in MONTHS:
+    table=re.search(r'\bHECHOS\s*:\s*FECHA\b[^0-9]{1,100}?(\d{1,2})/(\d{1,2})/(20\d\d)\s+\d{1,2}:\d{2}',body)
+    if table:
+        day=dt.date(int(table[3]),int(table[2]),int(table[1])).isoformat()
+    elif when and when[2] in MONTHS:
         day=dt.date(int(when[3]),MONTHS.index(when[2])+1,int(when[1])).isoformat()
     elif numeric:
         day=dt.date(int(numeric[3]),int(numeric[2]),int(numeric[1])).isoformat()
