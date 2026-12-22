@@ -374,21 +374,33 @@ MONTHS='ENERO FEBRERO MARZO ABRIL MAYO JUNIO JULIO AGOSTO SEPTIEMBRE OCTUBRE NOV
 def pdf_event(doc,today):
     if not doc.get('textGzip') or not official_report_url(doc['pdfUrl'],True):return
     body=' '.join(unpack(doc['textGzip']).upper().split()).replace('SETIEMBRE','SEPTIEMBRE')
-    start=re.search(r'HECHOS\s*[:.]?\s*EL\s+(\d{1,2})\s+DE\s+([A-Z]+)\s+DE[L]?\s+(20\d\d)',body)
-    if not start or start[2] not in MONTHS:return
-    day=dt.date(int(start[3]),MONTHS.index(start[2])+1,int(start[1])).isoformat()
+    words=' '.join(re.sub(r'[^A-Z0-9 ]',' ',unicodedata.normalize('NFKD',body).encode('ascii','ignore').decode()).split())
+    start=re.search(r'\bHECHOS\b',words)
+    narrative=words[start.end():start.end()+1200] if start else words[:1200]
+    when=re.search(r'\bEL (\d{1,2}) DE ([A-Z]+) DEL? (20\d\d)\b',narrative[:240])
+    numeric=re.search(r'\bEL (\d{1,2}) (\d{1,2}) (20\d\d)\b',narrative[:240])
+    if when and when[2] in MONTHS:
+        day=dt.date(int(when[3]),MONTHS.index(when[2])+1,int(when[1])).isoformat()
+    elif numeric:
+        day=dt.date(int(numeric[3]),int(numeric[2]),int(numeric[1])).isoformat()
+    else:return
     if not GEOSINPAD_START<=day<=doc['publishedDate']<=today:return
     title=' '.join(doc['title'].upper().split())
-    match=re.search(r'\bEN EL DISTRITO DE (.+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ ]+)$',title)
-    if not match:return
-    prefix=title[:match.start()]
-    hazard=re.split(r'20\d\d|HORAS|INDECI',prefix)[-1].strip(' /–—-.:')
-    if not hazard or len(hazard)>95:return
-    dep,dist=norm(match[2]),norm(match[1])
-    keys=[k for (d,p,t),k in DISTRICT_KEYS.items() if d==dep and t==dist]
+    hazard=None
+    for label in ['LLUVIAS INTENSAS','INUNDACIÓN','DESBORDE','HUAICO','HUAYCO','DESLIZAMIENTO','DERRUMBE','INCENDIO FORESTAL','INCENDIO URBANO','INCENDIO INDUSTRIAL','INCENDIO ESTRUCTURAL','VIENTOS FUERTES','GRANIZADA','NEVADA','HELADA','SISMO','EROSIÓN FLUVIAL','TORMENTA ELÉCTRICA','OLEAJES ANÓMALOS']:
+        if norm(label) in norm(title+' '+body[:240]):
+            hazard=label;break
+    if not hazard:return
+    if 'DISTRITOS DE' in narrative or narrative.count('DISTRITO DE ')>1:return
+    loc=norm(narrative)
+    keys=[k for (d,p,t),k in DISTRICT_KEYS.items() if 'DISTRITODE'+t+'PROVINCIADE'+p in loc and d in norm(title+' '+body[:500])]
+    if not keys:
+        match=re.search(r'\bEN EL DISTRITO DE (.+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ ]+)$',title)
+        if not match:return
+        dep,dist=norm(match[2]),norm(match[1])
+        keys=[k for (d,p,t),k in DISTRICT_KEYS.items() if d==dep and t==dist and 'DISTRITODE'+dist in loc]
     if len(keys)!=1:return
     key=keys[0]
-    if 'DISTRITODE'+dist not in norm(body[start.end():start.end()+1500]):return
     codes=doc.get('sinpadCandidates',[])
     if len(codes)>1:return
     code_=codes[0] if codes else ''
