@@ -1,4 +1,4 @@
-"""Publish the latest validated ANA catalog as two workbooks and a department map."""
+"""Publish the latest validated ANA catalog as three workbooks and a department map."""
 import argparse
 from copy import copy
 from collections import Counter, defaultdict
@@ -26,7 +26,7 @@ FIELDS = (
 )
 CATEGORIES = ('En Ejecución con avance', 'Por Ejecutar', 'En Ejecución sin avance', 'Ejecutado')
 EXCLUDED = 'Desestimado'
-EXPORT_POLICY = 'exclude-desestimados-fixed-20261118-v2'
+EXPORT_POLICY = 'ana-official-fixed-20261118-v3'
 COLORS = ('DAE9F8', 'FCE8D7', 'FFF2CE', 'E0EEDC')
 MOVEMENT = {'H': 'AVANCEKM', 'I': 'META', 'K': 'COSTO_DE_LA_ACTIVIDAD',
             'L': 'VOLUMEN_M3', 'M': 'AVANCEDESCOLMA'}
@@ -75,7 +75,7 @@ def catalog_rows(raw, inventory, today):
         for key in MOVEMENT.values():
             value = row[key]
             if excluded:
-                row[key] = None  # Never feed excluded quantities into totals.
+                row[key] = number(value) if key in ('META', 'AVANCEKM') else None
                 continue
             if key == 'COSTO_DE_LA_ACTIVIDAD' and value in (None, ''):
                 row[key] = None
@@ -95,7 +95,8 @@ def catalog_rows(raw, inventory, today):
             continue
         if state not in ('EJECUTADO', 'POREJECUTAR', 'ENEJECUCION'):
             raise ValueError(f'Estado desconocido para {identity}')
-        if row['META'] > 0 and row['AVANCEKM'] >= row['META']:
+        if state == 'EJECUTADO':
+            row['META'] = row['AVANCEKM']
             row['category'] = CATEGORIES[3]
         elif state == 'POREJECUTAR':
             row['category'] = CATEGORIES[1]
@@ -244,50 +245,72 @@ def details(rows, cut, path, source):
     book.save(path)
 
 
-def summary(rows, cut, path, source):
+def template(key):
+    from openpyxl.styles import Font, PatternFill, Border, Alignment
+    from openpyxl.xml.functions import fromstring
     from openpyxl.utils import get_column_letter
+    spec = json.loads((ROOT/'tools/ana-layout.json').read_text(encoding='utf8'))[key]
+    book, sheet = workbook('Por departamento' if key == 'department' else 'Resumen')
+    styles = {}
+    for idx, parts in spec['styles'].items():
+        styles[int(idx)] = [cls.from_tree(fromstring(xml)) for cls, xml in
+                            zip((Font, PatternFill, Border, Alignment), parts)] + [parts[-1]]
+    for address, (idx, value) in spec['cells'].items():
+        c = sheet[address]
+        c.value = value
+        c.font, c.fill, c.border, c.alignment, c.number_format = styles[idx]
+    for start, end, width in spec['widths']:
+        for i in range(start, min(end, 21)+1):
+            sheet.column_dimensions[get_column_letter(i)].width = width
+    for i, height in spec['heights'].items():
+        sheet.row_dimensions[int(i)].height = height
+    for area in spec['merges']:
+        sheet.merge_cells(area)
+    return book, sheet
 
-    book, sheet = workbook('Por departamento')
-    header(sheet, 1, 18, 'ANA | PUNTOS CRÍTICOS POR DEPARTAMENTO',
-           bg=BLUE, fg='FFFFFF', bold=True, height=26)
-    header(sheet, 2, 18, f'Fuente: {source} · Último avance el {cut:%d/%m/%Y} · Desestimados excluidos de metas y avances')
-    sheet.merge_cells('A3:A4')
-    sheet['A3'] = 'DEPARTAMENTO'
-    style_row(sheet, 3, 18, bg=BLUE, fg='FFFFFF', bold=True)
-    style_row(sheet, 4, 18, bg='ECF2F7', bold=True)
-    for idx, category in enumerate(CATEGORIES):
-        start = 2 + idx * 4
-        sheet.merge_cells(start_row=3, start_column=start, end_row=3, end_column=start + 3)
-        sheet.cell(3, start, 'EJECUTADO (≥100 %)' if idx == 3 else category.upper())
-        for offset, label in enumerate(('Número', 'Avance (km)', 'Meta (km)', '%')):
-            sheet.cell(4, start + offset, label)
-    sheet.cell(3, 18, 'DESESTIMADOS')
-    sheet.cell(4, 18, 'Número excluido')
-    sheet.column_dimensions['R'].width = 20
+
+def totals(group, category):
+    subset = [r for r in group if r['category'] == category]
+    def total(key):
+        values = [r[key] for r in subset]
+        return None if None in values else math.fsum(values)
+    return len(subset), total('AVANCEKM'), total('META')
+
+
+def summary(rows, cut, path, source):
+    book, sheet = template('department')
+    sheet['A2'] = f'Fuente: {source} · Último avance: {cut:%d/%m/%Y} · Ubicaciones: 18/11/2026 · Ejecutados: meta = avance en km'
     sheet.freeze_panes = 'B5'
-    sheet.column_dimensions['A'].width = 23
-    for col in range(2, 18):
-        sheet.column_dimensions[get_column_letter(col)].width = 13
+    groups = group_rows(rows, 'nombdep')
+    for i in range(5,14):
+        group = groups.pop(sheet[f'A{i}'].value, [])
+        for j, category in enumerate((*CATEGORIES, EXCLUDED)):
+            for offset, value in enumerate(totals(group, category)):
+                sheet.cell(i, 2+4*j+offset).value = value
+        sheet[f'P{i}'] = f'=O{i}'
+        sheet[f'U{i}'] = f'=IF(AND(ISNUMBER(S{i}),T{i}>0),S{i}/T{i},"—")'
+    for col in 'ST':
+        sheet[col+'14'] = f'=IF(COUNT({col}5:{col}13)=9,SUM({col}5:{col}13),"—")'
+    sheet['U14'] = '=IF(AND(ISNUMBER(S14),ISNUMBER(T14),T14>0),S14/T14,"—")'
+    if groups: raise ValueError(f'Departamentos sin fila: {list(groups)}')
+    book.save(path)
 
-    departments = group_rows(rows, 'nombdep')
-    last = len(departments) + 5
-    for n, (name, group) in enumerate([*departments.items(), ('TOTAL', rows)], 5):
-        sheet.cell(n, 1, name)
-        style_row(sheet, n, 18, bg=BLUE if n == last else 'FFFFFF',
-                  fg='FFFFFF' if n == last else BLUE, bold=n == last)
-        sheet.cell(n, 18, f'=SUM(R5:R{n-1})' if n == last else sum(r['category'] == EXCLUDED for r in group))
-        for idx, category in enumerate(CATEGORIES):
-            col = 2 + idx * 4
-            subset = [r for r in group if r['category'] == category]
-            for offset, value in enumerate((len(subset), sum(r['AVANCEKM'] for r in subset),
-                                           sum(r['META'] for r in subset))):
-                letter = get_column_letter(col + offset)
-                cell = sheet.cell(n, col + offset)
-                cell.value = f'=SUM({letter}5:{letter}{n - 1})' if n == last else value
-                cell.number_format = '#,##0' if offset == 0 else '#,##0.00##'
-            advance = get_column_letter(col + 1)
-            target = get_column_letter(col + 2)
-            sheet.cell(n, col + 3, f'=IF({target}{n}>0,{advance}{n}/{target}{n},"—")').number_format = '0.00%'
+
+def final_summary(rows, cut, path, source):
+    book, sheet = template('final')
+    months = 'ENERO FEBRERO MARZO ABRIL MAYO JUNIO JULIO AGOSTO SEPTIEMBRE OCTUBRE NOVIEMBRE DICIEMBRE'.split()
+    sheet['B2'] = f'INTERVENCIONES EN PUNTOS CRÍTICOS: AL {cut.day} DE {months[cut.month-1]} DE {cut.year}'
+    groups = group_rows(included_rows(rows), 'nombdep')
+    for i in range(6,15):
+        group = groups.pop(sheet[f'B{i}'].value, [])
+        for col, idx in [(3,3),(5,0),(8,2),(10,1)]:
+            count, advance, target = totals(group,CATEGORIES[idx])
+            sheet.cell(i,col).value = count
+            sheet.cell(i,col+1).value = target
+            if idx == 0: sheet.cell(i,7).value = advance
+    for i in range(6,16):
+        sheet[f'N{i}'] = f'=IF(M{i}>0,(D{i}+G{i})/M{i},"—")'
+    if groups: raise ValueError(f'Departamentos sin fila: {list(groups)}')
     book.save(path)
 
 
@@ -470,6 +493,7 @@ def generate(catalog, reports=(), *, force=False):
     products = {
         'detalle': ('ANA_Puntos_criticos_detalle.xlsx', details),
         'departamento': ('ANA_Puntos_criticos_por_departamento.xlsx', summary),
+        'resumen': ('ANA_Resumen_intervenciones.xlsx', final_summary),
         'mapa': ('ANA_Mapa_Avance_Fisico_Departamentos.png', department_map),
     }
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -514,6 +538,8 @@ def main():
             if fresh and ana.get('catalog', {}).get('state') == 'ok':
                 raw = unpack(patch['anaCatalog']['originalGzip'])
             if raw is None and not reports:
+                if SNAPSHOT.exists() and json.loads(MANIFEST.read_text()).get('policy') != EXPORT_POLICY:
+                    generate(None)
                 return
             generate(raw, reports)
         except (ValueError, TypeError, KeyError, OSError) as exc:
@@ -527,4 +553,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

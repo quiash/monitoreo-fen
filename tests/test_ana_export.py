@@ -49,7 +49,7 @@ class AnaExportTests(unittest.TestCase):
                             for i in range(536)]}
         inventory = {(str(i), str(i)) for i in range(536)}
         excluded = raw['features'][0]['attributes']
-        excluded.update(ESTADO='Desestimado', META=None, AVANCEKM=None,
+        excluded.update(ESTADO='Desestimado', META=2, AVANCEKM=1,
                         VOLUMEN_M3=None, AVANCEDESCOLMA=None, COSTO_DE_LA_ACTIVIDAD=None)
         with patch.object(export_ana, 'ana_territory', return_value={}):
             rows, cut = export_ana.catalog_rows(raw, inventory, today)
@@ -66,10 +66,17 @@ class AnaExportTests(unittest.TestCase):
             self.assertIn('1 DESESTIMADOS', details.active['A4'].value)
             self.assertEqual(details['Desestimados'].max_row, 2)
             summary = load_workbook(out/'summary.xlsx').active
-            self.assertEqual(summary['R5'].value, 1)
-            self.assertEqual(summary['B5'].value, 535)
-            self.assertEqual(summary['C5'].value, 2675)
-            self.assertEqual(summary['D5'].value, 5350)
+            self.assertEqual(summary['R11'].value, 1)
+            self.assertEqual(summary['S11'].value, 1)
+            self.assertEqual(summary['T11'].value, 2)
+            export_ana.final_summary(rows,cut,out/'final.xlsx','ANA')
+            final = load_workbook(out/'final.xlsx').active
+            self.assertEqual(final['E12'].value,535)
+            self.assertEqual(final['F12'].value,5350)
+            self.assertEqual(final['G12'].value,2675)
+            self.assertEqual(summary['B11'].value, 535)
+            self.assertEqual(summary['C11'].value, 2675)
+            self.assertEqual(summary['D11'].value, 5350)
 
     def test_catalog_desestimado_survives_older_date_and_report(self):
         today = dt.date(2026, 12, 21)
